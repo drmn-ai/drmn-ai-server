@@ -222,3 +222,16 @@ test('guest model failures never produce a manufactured transcript or receipt', 
 	assert.deepEqual(run.turns,[]);
 	assert.equal(run.receipt,undefined);
 });
+
+test('a live status read wakes on a changed turn and polling never spends another AI request', async () => {
+	const { manage, jobs, provider } = await fixture();
+	const { id } = await (await manage('start')).json();
+	const waiting = manage('status',id,SITE.domain,{seen:'waiting//0'});
+	await new Promise(resolve => setTimeout(resolve,100));
+	await manage('relay',id,SITE.domain,{question:'What is available?'});
+	await Promise.all(jobs);
+	const result = await (await waiting).json();
+	assert.equal(result.state,'answered');
+	assert.equal(result.answer,'Here is what the site says.');
+	assert.equal(provider.calls.length,1);
+});

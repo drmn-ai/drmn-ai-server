@@ -1,3 +1,4 @@
+import { setTimeout as sleep } from 'node:timers/promises';
 import { randomBytes } from 'node:crypto';
 import { askAgent, type Transport } from './agent-bridge.ts';
 import { runGuest } from './guest-agent.ts';
@@ -11,7 +12,7 @@ import { now, type Db, type Cache } from './store.ts';
 const valid = (id: unknown): id is string => typeof id === 'string' && /^[\w-]{32}$/.test(id);
 const runKey = (site: SiteConfig, id: string) => 'agent-test:' + site.domain + ':' + sha256(id);
 const headers = { 'Cache-Control': 'private, no-store', 'X-Robots-Tag': 'noindex, nofollow', 'Referrer-Policy': 'no-referrer' };
-type Run = { state: 'waiting' | 'asking' | 'answered' | 'failed' | 'cancelled'; revision: number; expires: number };
+type Run = { via?: string; started?: number; next?: string; turns?: unknown[]; state: 'waiting' | 'asking' | 'answered' | 'failed' | 'cancelled'; revision: number; expires: number };
 
 export function agentTests(db: Db, cache: Cache, send: Transport, defer: (work: () => Promise<void>) => void,
 	env: Record<string, string | undefined>, post?: typeof postJson) {
@@ -63,7 +64,15 @@ export function agentTests(db: Db, cache: Cache, send: Transport, defer: (work: 
 		}
 		const key = runKey(site, id);
 		if (action === 'cancel') await transition(key, 'waiting', revision, { state: 'cancelled' });
-		let run = await cache.get<Run & { via?: string; started?: number }>(key);
+		let run = await cache.get<Run>(key);
+		// One bounded read waits for a change across instances. No provider calls or database
+		// connections are held while sleeping. Stop, failure and expiry return immediately.
+		const deadline = Date.now() + 9500;
+		while (action === 'status' && run?.revision === revision && (run.state === 'waiting' || run.state === 'asking') &&
+			data.seen === [run.state, run.next, run.turns?.length ?? 0].join('/') && Date.now() < deadline) {
+			await sleep(run.state === 'waiting' ? 1900 : 950);
+			run = await cache.get<Run>(key);
+		}
 		if (run?.state === 'asking' && run.via === 'guest' && (action === 'cancel' || (run.started ?? 0) + 240 < now())) {
 			await transition(key, 'asking', revision, { state: action === 'cancel' ? 'cancelled' : 'failed', next: null, reason: 'network' });
 			run = await cache.get<Run>(key);
