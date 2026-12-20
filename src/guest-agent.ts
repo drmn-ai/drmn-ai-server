@@ -98,7 +98,7 @@ export async function runGuest(deps: GuestDeps, retry?: { turns: Turn[]; receipt
 			} else if (speaker === 'report' && deps.audit) {
 				const index = new SiteKnowledge(deps.db, site.id, site.name, site.website, { about: '', skip_pages: site.skip_pages });
 				const passages = await index.reviewPassages([deps.goal, turns[0].text, turns[2].text], [turns[1].text, turns[3].text]);
-				report = readReport(await write(deps, turns, passages), passages);
+				report = readReport(await write(deps, turns, passages), passages, [turns[1].text, turns[3].text]);
 				text = report.summary;
 			} else {
 				text = await write(deps, turns);

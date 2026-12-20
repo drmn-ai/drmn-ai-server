@@ -285,7 +285,7 @@ test('only the reviewer receives the site’s public passages and only indexed t
 		const prompt = JSON.stringify(args[2]);
 		calls.push(prompt);
 		const item = { status:'clear', reply:1, finding:'Photo consent is explained.', suggestion:'Keep the privacy link.',
-			source:1, url:'https://invented.example', excerpt:'fabrication' };
+			source:1, quote:'Only the matchmaker.', url:'https://invented.example', excerpt:'fabrication' };
 		const output = ['Who sees my photos?', 'Only the matchmaker. ' + url, 'Do I need to consent?', 'Yes, except as required by law.',
 			JSON.stringify({ summary:'I would proceed.', answer:item, confidence:item, nextStep:{ ...item, source:null } })];
 		return fakeProvider(output[calls.length - 1]).post(...args);
@@ -313,13 +313,27 @@ test('only the reviewer receives the site’s public passages and only indexed t
 });
 
 test('review citations reject fabricated IDs, allow an empty index and leave offline profiles unchanged', () => {
-	const item = { status:'partial', reply:2, finding:'Unclear.', suggestion:'Check.' };
+	const item = { status:'partial', reply:2, quote:'No details.', finding:'Unclear.', suggestion:'Check.' };
+	const replies: [string, string] = ['Trial available.', 'No details.'];
 	const json = (source: unknown) => JSON.stringify({summary:'Unsure.',answer:{...item,source},confidence:{...item,source:null},nextStep:{...item,source:null}});
 	const hits = [{title:'Terms', url:'https://example.test/terms', excerpt:'Terms apply.'}];
-	for (const id of [0,-1,2,'1',1.1,{},undefined]) assert.throws(()=>readReport(json(id),hits),/report/);
-	assert.equal(readReport(json(null),[]).indexedPages,0);
-	assert.throws(()=>readReport(json(1),[]),/report/);
+	assert.equal(readReport(json(1),hits,replies).indexedPages,1);
+	for (const id of [0,-1,2,'1',1.1,{},undefined]) assert.throws(()=>readReport(json(id),hits,replies),/report/);
+	assert.equal(readReport(json(null),[],replies).indexedPages,0);
+	assert.throws(()=>readReport(json(1),[],replies),/report/);
 	assert.doesNotMatch(shopperPrompt('skeptic',4),/indexed passages/);
+});
+
+test('indexed reviews must quote the correct reply without inventing a deletion promise', () => {
+	const replies: [string, string] = ['You can ask us to delete your photos\nat any time.', 'You approve each introduction.'];
+	const hits = [{title:'Privacy', url:'https://example.test/privacy', excerpt:'We respond within 45 days.'}];
+	const check = (quote: unknown) => {
+		const item = { status:'clear', reply:1, quote, source:null, finding:'Request allowed.', suggestion:'Keep the qualifier.' };
+		return readReport(JSON.stringify({summary:'I understand.',answer:item,confidence:item,nextStep:item}),hits,replies);
+	};
+	assert.equal(check('You can ask us to delete your photos at any time.').findings.length,3);
+	for (const quote of [undefined,' ', 'You can delete your photos at any time.', replies[1],hits[0].excerpt])
+		assert.throws(()=>check(quote),/report/);
 });
 
 test('shopper rejects unknown visitors, providers and live edits, preserving evidence on malformed reports', async () => {
