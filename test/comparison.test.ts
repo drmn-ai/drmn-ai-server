@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { testApp, SITE } from './helpers.ts';
 import { chatTransport, CLAUDE_BASE } from '../src/claude.ts';
+import { sharedFollowUp } from '../src/shopper.ts';
 import { meter } from '../src/cost.ts';
 import { sitesFromEnv } from '../src/sites.ts';
 import type { postJson } from '../src/http.ts';
@@ -41,9 +42,9 @@ const native = (text: string) =>
 		stop_reason: 'end_turn',
 		usage: { input_tokens: 1000, output_tokens: 100 },
 	});
-async function fixture(fail = false) {
+async function fixture(fail = false, failReview = false) {
 	const seen: { url: string; key: string; body: any }[] = [];
-	const post: typeof postJson = async (url, h, raw) => {
+	const post: typeof postJson = async (url, h, raw, timeout) => {
 		const body = raw as any;
 		seen.push({ url, key: h['x-api-key'] ?? h.Authorization, body });
 		if (url === CLAUDE_BASE + '/messages') return fail ? null : native('Claude reply');
@@ -51,6 +52,7 @@ async function fixture(fail = false) {
 		if (body.model === 'grok-4.3') {
 			const { transcript, passages } = JSON.parse(body.messages[1].content);
 			const n = transcript.length;
+			if (n === 4 && failReview && transcript[1].text === 'Claude reply' && timeout === 90000) return null;
 			content = n === 4 ? review : n === 0 ? 'What is free?' : 'What are my costs?';
 			if (n === 4 && passages?.length) {
 				const report = JSON.parse(review);
@@ -163,6 +165,27 @@ test('one unavailable model preserves the other result and never scores a fallba
 	assert.match(prompts[0], /what each includes and costs/);
 	assert.match(prompts[1], /first action or requirement/);
 	assert.doesNotMatch(prompts[2], /first action or requirement/);
+});
+test('a long review that still fails keeps the measured replies without a score or an automatic paid retry', async () => {
+	const { run, jobs, seen } = await fixture(false, true);
+	const { json: { id } } = await run(start);
+	await Promise.all(jobs);
+	const rows = (await run({ id, action: 'status' })).json.rows as any[];
+	assert.equal(seen.length, 8);
+	assert.equal(rows[0].stage, 'done');
+	assert.equal(rows[1].stage, 'review_failed');
+	assert.equal(rows[1].score, undefined);
+	assert.equal(rows[1].replies.length, 2);
+	assert.equal(rows[1].usage.usd, 0.0003);
+	assert.equal(rows[1].review, undefined);
+});
+test('only remove a repeated opening question when it precedes a standalone follow-up', () => {
+	const first = 'What are the trade-offs between joining your database and becoming a paying client, including what each includes and costs';
+	const next = 'What first requirement starts each option?';
+	assert.equal(sharedFollowUp(first + ', and how do I start?', first + '? ' + next), next);
+	assert.equal(sharedFollowUp(first + '?', next), next);
+	assert.equal(sharedFollowUp(first + '?', first + '?'), first + '?');
+	assert.equal(sharedFollowUp(first, 'Is it free? How do I get started?'), 'Is it free? How do I get started?');
 });
 test('a cancelled comparison does not start later steps', async () => {
 	const { run, jobs, seen } = await fixture();

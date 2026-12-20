@@ -38,11 +38,22 @@ export function shopperPrompt(profile: Profile, count: number, indexed = false, 
 		'Use the language of the goal. Output only a conversational question, under 40 words. No role labels, preamble or mention of testing.',
 		shared && profile === 'comparing'
 			? count === 0
-				? 'Ask about the specific differences requested in the goal. Name the options if provided. For a general comparison, ask what each includes and costs. Leave the decision to your user.'
-				: 'Write a separate question about another concrete part of the goal, such as the first action or requirement to get started for each option. Keep any named options explicit. Do not assume an earlier answer, ask what to prioritize, or invent constraints.'
+				? 'Ask about the specific differences requested in the goal. Name the options if provided. For a general comparison, ask what each includes and costs. Reserve getting started for the next question. Leave the decision to your user.'
+				: 'Write a separate question about another concrete part of the goal, such as the first action or requirement to get started for each option. Ask only this new question, in under 20 words. Refer to “each option” if useful. Never restate the first question. Do not assume an earlier answer, ask what to prioritize, or invent constraints.'
 			: count === 0 ? 'Start with the main decision in the goal. Leave one detail to clarify. Stay with the specific options in the goal. Do not introduce other providers.'
 			: shared ? 'Write the second question in advance. Do not reword or repeat the first question. Pick one separate specific detail such as a limit, example or first step. It must make sense after any possible answer. Do not assume what the doorman said.' : 'Ask one follow-up about a specific detail of the first response. Resolve the most important outstanding concern. Do not repeat the first question.',
 	].join(' ');
+}
+
+// Some shoppers echo a long opening question verbatim before asking the actual follow-up.
+// Keep a standalone follow-up when the echo is an exact prefix. Never rewrite a distinct question.
+export function sharedFollowUp(first: string, second: string) {
+	const end = second.search(/[?？؟]/u);
+	if (end < 0) return second;
+	const prefix = second.slice(0, end).trim();
+	const followUp = second.slice(end + 1).trim();
+	if (prefix.length >= 40 && first.startsWith(prefix) && followUp.length >= 12 && /[?？؟]$/u.test(followUp)) return followUp;
+	return second;
 }
 
 export function readReport(text: string, passages: PageHit[], replies: [string, string]) {

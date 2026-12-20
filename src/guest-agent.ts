@@ -50,11 +50,13 @@ export async function write(deps: Pick<GuestDeps,'site'|'goal'|'apiKey'|'post'|'
 		{ role: 'user', content: JSON.stringify({ goal, transcript: turns.map(({ speaker, text }) => ({ speaker, text })),
 			...(review ? { passages: passages.map((p, i) => ({ id: i + 1, ...p })) } : {}) }) },
 	];
+	// Comparisons review concurrently. Keep 2 questions, 2 answers and a review below the run deadline.
+	const timeout = review ? (shared ? 90000 : 60000) : 30000;
 	const result = await chatTransport(post)(base_url.replace(/\/+$/, '') + '/chat/completions', { Authorization: 'Bearer ' + apiKey }, {
 		model, messages, [host === 'api.openai.com' ? 'max_completion_tokens' : 'max_tokens']: review ? 2000 : 800,
 		...(review && ['api.x.ai', 'api.openai.com'].includes(host) ? { response_format: { type: 'json_object' } } : {}),
 		...(lowEffort(host, model) ? { reasoning_effort: 'low' } : {}),
-	}, review ? 60000 : 30000);
+	}, timeout);
 	if (result?.status !== 200) throw Error('guest');
 	const choice = JSON.parse(result.body)?.choices?.[0];
 	const text = typeof choice?.message?.content === 'string' ? choice.message.content.trim() : '';

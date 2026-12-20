@@ -4,7 +4,7 @@ import { randomBytes } from 'node:crypto';
 import { chatProvider } from './providers.ts';
 import { postJson } from './http.ts';
 import { isTestMessage } from './core/conversations.ts';
-import { isProfile, readReport } from './shopper.ts';
+import { isProfile, readReport, sharedFollowUp } from './shopper.ts';
 import { write, type Turn } from './guest-agent.ts';
 import { playground } from './playground.ts';
 import { meter, type Usage } from './cost.ts';
@@ -151,7 +151,8 @@ export async function comparison(
 			const prompts: Turn[] = [];
 			for (let i = 0; i < 2; i++) {
 				if (i && !(await allow())) throw Error('limited');
-				const text = await write({ ...reviewer, post: shopper.post }, prompts, [], true);
+				const question = await write({ ...reviewer, post: shopper.post }, prompts, [], true);
+				const text = i ? sharedFollowUp(run.questions[0], question) : question;
 				if (text === run.questions[0]) throw Error('duplicate');
 				run.questions.push(text);
 				prompts.push({ speaker: 'guest', text, ms: 0 });
