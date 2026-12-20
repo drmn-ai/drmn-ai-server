@@ -65,3 +65,45 @@ test('the control key is read-only unless publishing is explicitly enabled', asy
 	assert.equal((await call('GET', '/v1/console', undefined, headers)).status, 200);
 	assert.equal((await call('POST', '/v1/console', { revision: 0, changes: { chat: false } }, headers)).status, 403);
 });
+
+test('model overrides are site-scoped, previewable, enforced and removed on reset', async () => {
+	const { call, db, provider } = await testApp({ sites: [SITE, other], env });
+	const headers = { Authorization: 'Bearer ' + key };
+	const path = '/v1/console';
+	const save = (changes: object, revision = 0) => call('POST', path, { changes, revision }, headers);
+	const initial = (await call('GET', path, undefined, headers)).json;
+	const draft = { model: 'grok-4.3', voice_model: 'grok-voice-3.0' };
+	const origin = { Origin: SITE.origins[0] };
+	const messages = [{ role: 'user', content: 'Hello' }];
+	for (const edits of [{ model: 'invalid' }, { voice_model: 'grok-4.7' }, { api_key_env: 'OTHER' }])
+		assert.equal((await save(edits)).status, 400);
+	const preview = await call('POST', path + '/playground', {
+		mode:'draft', revision:0, changes:draft, scenario:'normal', channel:'web', messages,
+	}, headers);
+	assert.equal(preview.json.model, draft.model);
+	assert.equal(provider.calls.at(-1)?.json.model, draft.model);
+	await call('POST','/v1/chat',{ messages }, origin);
+	assert.equal(provider.calls.at(-1)?.json.model, SITE.ai.model);
+	assert.equal((await save(draft)).json.model, draft.model);
+	assert.equal((await call('GET', path + '?site=' + other.domain, undefined, headers)).json.model, SITE.ai.model);
+	await call('POST','/v1/chat',{ messages }, origin);
+	assert.equal(provider.calls.at(-1)?.json.model, draft.model);
+	const voice = await call('POST', '/v1/voice/session', {}, origin);
+	assert.match(JSON.stringify(voice.json), /model=grok-voice-3\.0/);
+	assert.equal((await save(initial.defaults as object, 1)).status, 200);
+	assert.deepEqual((await db.all('SELECT changes FROM doorman_settings'))[0].changes, {});
+	assert.equal((await call('GET',path,undefined,headers)).json.model,SITE.ai.model);
+});
+
+test('deployment allowlists replace built-in options, including when locked to the default', async () => {
+	const site = { ...SITE, ai: { ...SITE.ai, model:'deployment-model', models:['internal-alt'], voice_models:[] } };
+	const { call } = await testApp({ sites:[site], env });
+	const headers = { Authorization: 'Bearer ' + key };
+	const path = '/v1/console';
+	assert.deepEqual((await call('GET',path,undefined,headers)).json.models, {
+		model:['deployment-model','internal-alt'], voice_model:[site.ai.voice_model],
+	});
+	for (const changes of [{ model:'grok-4.3' },{ voice_model:'grok-voice-3.0' }])
+		assert.equal((await call('POST',path,{ revision:0, changes },headers)).status,400);
+	assert.equal((await call('POST',path,{ revision:0, changes:{ model:'internal-alt' } },headers)).status,200);
+});

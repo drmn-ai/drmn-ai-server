@@ -170,3 +170,13 @@ test('the invite is off unless enabled, and has a line and a delay', () => {
 		assert.throws(() => sitesFromEnv(JSON.stringify([{ ...MINIMAL, invite }])), why, JSON.stringify(invite));
 	}
 });
+
+test('deployment can configure its own console model lists', () => {
+	const ai = { models: ['provider/small-v2', 'large'], voice_models: [] };
+	const site = sitesFromEnv(JSON.stringify({ ...MINIMAL, ai }))[0];
+	assert.deepEqual(site.ai.models, ai.models);
+	assert.deepEqual(site.ai.voice_models, []);
+	for (const models of ['invalid', ['not a model'], [42]]) {
+		assert.throws(() => sitesFromEnv(JSON.stringify({ ...MINIMAL, ai: { models } })), /ai.models/);
+	}
+});

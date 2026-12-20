@@ -71,6 +71,9 @@ export interface SiteConfig {
 	ai: {
 		base_url: string;
 		model: string;
+		/** Optional per-site allowlists for console choices on the configured providers. */
+		models?: string[];
+		voice_models?: string[];
 		/** The speech-to-speech model for xai, openai and gemini voice. Defaults per provider. */
 		voice_model: string;
 		voice_name: string;
@@ -347,6 +350,13 @@ function siteFromInput(item: unknown, index: number, allowHttp: boolean, env: No
 		}
 	}
 	const ai = group('ai', input.ai);
+	const modelIds = (field: string) => {
+		const ids = texts('ai.' + field, ai[field]);
+		if (ids.length > 50 || ids.some(id => !/^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,159}$/.test(id))) {
+			fail('ai.' + field, 'must contain at most 50 valid model IDs');
+		}
+		return ids;
+	};
 	const limits = group('limits', input.limits);
 	const text = group('text', input.text);
 	const color = str('color', input.color, EXAMPLE.color);
@@ -422,6 +432,8 @@ function siteFromInput(item: unknown, index: number, allowHttp: boolean, env: No
 		},
 		ai: {
 			base_url: baseUrl,
+			...(ai.models === undefined ? {} : { models: modelIds('models') }),
+			...(ai.voice_models === undefined ? {} : { voice_models: modelIds('voice_models') }),
 			model: str('ai.model', ai.model, EXAMPLE.ai.model),
 			voice_model: str('ai.voice_model', ai.voice_model, spoken.model),
 			voice_name: str('ai.voice_name', ai.voice_name, spoken.voice),

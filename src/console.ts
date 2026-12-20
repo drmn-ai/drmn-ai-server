@@ -1,7 +1,7 @@
 /**
  * Optional management API for hosted sites. The private admin calls this from its
  * server, never from a widget. Only presentation, instructions, switches and
- * bounded usage settings may be changed. No provider keys, URLs or contact data.
+ * approved model IDs and bounded usage settings may be changed. No provider keys, URLs or contact data.
  */
 import { timingSafeEqual } from 'node:crypto';
 import { now, type Db } from './store.ts';
@@ -24,8 +24,22 @@ const lengths: Record<string, number> = {
 	no_person: 500,
 };
 
+// The deployment owns each provider, credential, default and optional allowlist.
+// Never take a host, key variable or arbitrary provider model from a browser.
+function modelChoices(s: SiteConfig) {
+	const xai = new URL(s.ai.base_url).hostname === 'api.x.ai';
+	const chat = s.ai.models ?? (xai ? ['grok-4.7', 'grok-4.6', 'grok-4.3'] : []);
+	const voice = s.ai.voice_models ?? (s.voice_provider === 'xai' ? ['grok-voice-latest', 'grok-voice-3.0'] : []);
+	return {
+		model: [...new Set([s.ai.model, ...chat])],
+		voice_model: s.voice_provider === 'deepgram' ? [] : [...new Set([s.ai.voice_model, ...voice])],
+	};
+}
+
 function defaults(s: SiteConfig, env: Env): Fields {
 	return {
+		model: s.ai.model,
+		...(s.voice_provider === 'deepgram' ? {} : { voice_model: s.ai.voice_model }),
 		assistant_name: s.assistant_name,
 		instructions: s.instructions,
 		about: s.about,
@@ -60,6 +74,7 @@ function valid(s: SiteConfig, base: Fields, key: string, value: unknown): boolea
 			(key === 'invite_delay' ? value >= 0 && value <= 120 : value >= 1 && value <= Number(base[key]))
 		);
 	if (typeof value !== 'string' || value.includes('\0')) return false;
+	if (key === 'model' || key === 'voice_model') return modelChoices(s)[key].includes(value);
 	if (key === 'color') return /^#[0-9a-f]{6}$/i.test(value);
 	if (key === 'position') return WIDGET_POSITIONS.some((p) => p === value);
 	return (
@@ -73,6 +88,10 @@ function apply(s: SiteConfig, base: Fields, changes: Fields): SiteConfig {
 	for (const [key, value] of Object.entries(changes)) {
 		if (!valid(s, base, key, value)) continue;
 		switch (key) {
+			case 'model':
+			case 'voice_model':
+				result.ai[key] = String(value);
+				break;
 			case 'title':
 			case 'subtitle':
 			case 'greeting':
@@ -174,7 +193,8 @@ export function createConsole(db: Db, sites: SiteConfig[], env: Env) {
 				domain: site.domain,
 				name: site.name,
 				website: site.website,
-				model: site.ai.model,
+				model: effective.ai.model,
+				models: modelChoices(site),
 				voiceProvider: site.voice_provider,
 				orderLookup: Boolean(site.orders.url),
 				revision: current.revision,
@@ -210,6 +230,8 @@ export function createConsole(db: Db, sites: SiteConfig[], env: Env) {
 		if (preview) {
 			if (data.mode !== 'draft' && (data.mode !== 'published' || Object.keys(edits).length))
 				return reply(400, { error: 'Invalid preview mode' });
+			if ('shopperModel' in data && !modelChoices(site).model.includes(data.shopperModel))
+				return reply(400, { error: 'Invalid shopper model' });
 			return preview(apply(site, base, changes), data);
 		}
 		if ('mode' in data || 'messages' in data) return reply(400, { error: 'Unexpected preview data' });
@@ -226,7 +248,8 @@ export function createConsole(db: Db, sites: SiteConfig[], env: Env) {
 					);
 		if (count !== 1) return conflict();
 		cache.delete(site.id);
-		return reply(200, { revision: current.revision + 1, updated, settings: defaults(apply(site, base, changes), env) });
+		const effective = apply(site, base, changes);
+		return reply(200, { revision: current.revision + 1, updated, model: effective.ai.model, settings: defaults(effective, env) });
 	}
 	async function config(s: SiteConfig) {
 		if (!managed.has(s.id)) return { revision: 0, config: s };

@@ -44,7 +44,7 @@ export async function playground(
 	const pages: { title: string; url: string }[] = [];
 	const blocked = new Set<string>();
 	const result = (status: number, outcome: string, answer = '') => Response.json({
-		domain: site.domain, revision: input.revision, mode: input.mode, channel, outcome, answer, pages, blocked: [...blocked],
+		domain: site.domain, model: site.ai.model, revision: input.revision, mode: input.mode, channel, outcome, answer, pages, blocked: [...blocked],
 	}, { status, headers: { 'cache-control': 'private, no-store', 'x-content-type-options': 'nosniff' } });
 	if ((!agent && channel !== 'web') || !messages ||
 		typeof agentName !== 'string' || !agentName.trim() || agentName.length > 80 || /[\r\n]/.test(agentName) ||

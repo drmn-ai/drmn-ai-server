@@ -235,3 +235,57 @@ test('a live status read wakes on a changed turn and polling never spends anothe
 	assert.equal(result.answer,'Here is what the site says.');
 	assert.equal(provider.calls.length,1);
 });
+
+test('all shopper profiles use two real replies and a grounded report, isolated by host and mode', async () => {
+	const item = { status:'clear', reply:1, finding:'Trial mentioned.', suggestion:'Keep the free option prominent.' };
+	const report = JSON.stringify({ summary:'I would try it.', answer:item, confidence:item, nextStep:{ ...item, reply:2 } });
+	const responses = ['What is free?', 'There is a trial.', 'How long is the trial?', 'One week.', report];
+	const calls: { model: string; messages: object[] }[] = [];
+	const { manage, ask, other, jobs, db, urls } = await fixture(undefined, async (...args) => {
+		const i = calls.length;
+		calls.push(args[2] as typeof calls[number]);
+		return fakeProvider(responses[i % 5]).post(...args);
+	});
+	for (const [i, profile] of ['skeptic','budget','returning','comparing','comparing'].entries()) {
+		const site = i % 2 ? other : SITE;
+		const draft = i !== 3;
+		const args = { profile, goal:'Find a trial', shopperModel:'grok-4.6', mode: draft ? 'draft' : 'published',
+			changes: draft ? { model:'grok-4.3', instructions:'Private draft instructions' } : {} };
+		const run = await (await manage('shopper',undefined,site.domain,args)).json();
+		await Promise.all(jobs);
+		const done = await (await manage('status',run.id,site.domain)).json();
+		assert.equal(done.state, 'answered', JSON.stringify(done));
+		assert.equal(done.audit.signed, !draft);
+		assert.equal(Boolean(done.receipt), !draft);
+		assert.equal(done.audit.profile,profile);
+		assert.equal(done.report.findings.length,3);
+		assert.equal(done.report.findings[2].reply,2);
+		assert.equal(done.turns.at(-1).text,'I would try it.');
+		assert.equal((await ask(run.id,site.domain)).status,410);
+		const model = draft ? args.changes.model : site.ai.model;
+		assert.deepEqual(calls.map(c=>c.model), ['grok-4.6',model,'grok-4.6',model,'grok-4.6']);
+		assert.doesNotMatch(JSON.stringify([calls[0],calls[2],calls[4],done]),/Private draft instructions/);
+		assert.match(JSON.stringify(calls[2]),/There is a trial/);
+		assert.match(JSON.stringify(calls[4]),/One week/);
+		assert.equal(urls.length > 0,!draft);
+		calls.length = urls.length = 0;
+	}
+	assert.equal((await db.all("SELECT site FROM conversations WHERE site NOT LIKE 'playground:%'")).length,0);
+	for (const table of ['doorman_settings','leads','doorman_daily'])
+		assert.equal((await db.all('SELECT site FROM ' + table)).length,0);
+});
+
+test('shopper rejects unknown visitors, providers and live edits, preserving evidence on malformed reports', async () => {
+	const { manage, jobs, provider } = await fixture();
+	const base = { profile:'budget', goal:'Find prices.' };
+	for (const bad of [{ profile:'__proto__' },{ shopperModel:'unlisted' },{ changes:{ model:'grok-4.3' } },{ goal:'' }])
+		assert.equal((await manage('shopper',undefined,SITE.domain,{...base,...bad})).status,400);
+	assert.equal(provider.calls.length,0);
+	const run = await (await manage('shopper',undefined,SITE.domain,base)).json();
+	await Promise.all(jobs);
+	const done = await (await manage('status',run.id)).json();
+	assert.equal(done.state,'failed');
+	assert.equal(done.reason,'report');
+	assert.equal(done.turns.length,4);
+	assert.equal(done.report,undefined);
+});

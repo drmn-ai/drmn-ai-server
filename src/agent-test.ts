@@ -1,6 +1,7 @@
 import { setTimeout as sleep } from 'node:timers/promises';
 import { randomBytes } from 'node:crypto';
 import { askAgent, type Transport } from './agent-bridge.ts';
+import { isProfile } from './shopper.ts';
 import { runGuest } from './guest-agent.ts';
 import type { postJson } from './http.ts';
 import { isTestMessage } from './core/conversations.ts';
@@ -27,10 +28,19 @@ export function agentTests(db: Db, cache: Cache, send: Transport, defer: (work: 
 	async function manage(site: SiteConfig, data: Json) {
 		const { action, id, revision } = data;
 		const reply = (body: Json, status = 200) => Response.json({ domain: site.domain, ...body }, { status, headers });
-		if (data.mode !== 'published' || typeof revision !== 'number') return reply({}, 400);
-		if (action === 'start' || action === 'guest' || action === 'invite') {
-			if (!site.agents) return reply({}, 409);
-			const guest = action === 'guest';
+		const shopper = action === 'shopper';
+		if ((data.mode !== 'published' && !(shopper && data.mode === 'draft')) || typeof revision !== 'number') return reply({}, 400);
+		if (action === 'start' || action === 'guest' || action === 'invite' || shopper) {
+			const profile = shopper && isProfile(data.profile) ? data.profile : undefined;
+			if (shopper && !profile) return reply({}, 400);
+			const channel = profile && profile !== 'comparing' ? 'web' : 'agent';
+			if (channel === 'web' ? !site.chat : !site.agents) return reply({}, 409);
+			const guest = action === 'guest' || shopper;
+			const audit = profile ? {
+				profile, channel, mode: data.mode, model: site.ai.model,
+				shopperModel: typeof data.shopperModel === 'string' ? data.shopperModel : site.ai.model,
+				signed: channel === 'agent' && data.mode === 'published',
+			} : undefined;
 			const goal = publicQuestion(data.goal);
 			const apiKey = env[site.ai.api_key_env];
 			if (guest && !apiKey) return reply({}, 503);
@@ -44,12 +54,12 @@ export function agentTests(db: Db, cache: Cache, send: Transport, defer: (work: 
 			if (!await allow()) return reply({}, 429);
 			const key = runKey(site, ref);
 			const run = { expires: now() + 900, revision, ...(guest ?
-				{ state: 'asking', via: 'guest', turns: [], goal, next: 'discovery', started: now() } :
+				{ state: 'asking', via: 'guest', turns: [], goal, next: audit && !audit.signed ? 'guest' : 'discovery', started: now(), audit } :
 				{ state: 'waiting' }) };
 			if (!await db.run('INSERT INTO kv (k,v,expires) VALUES (?,(?::text)::jsonb,?) ON CONFLICT (k) DO NOTHING',
 				[key, JSON.stringify(run), run.expires])) return reply({}, 409);
 			if (guest && apiKey) {
-				defer(() => runGuest({ site, revision, goal, cache, send, apiKey, post, allow,
+				defer(() => runGuest({ site, revision, goal, cache, send, apiKey, post, allow, db, audit,
 					update: patch => transition(key, 'asking', revision, patch) }));
 			}
 			return reply({ ...run, id: ref });
