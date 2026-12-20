@@ -34,9 +34,13 @@ export function shopperPrompt(profile: Profile, count: number, indexed = false, 
 	].filter(Boolean).join(' ');
 	return [
 		profiles[profile], safe,
-		profile === 'comparing' ? 'Speak on behalf of your user.' : 'Write naturally in first person as a human website visitor.',
+		profile === 'comparing' ? 'Speak on behalf of your user. Address the business directly. Ask about its offerings, never about your user’s personal preferences or priorities. Your user is not the person answering.' : 'Write naturally in first person as a human website visitor.',
 		'Use the language of the goal. Output only a conversational question, under 40 words. No role labels, preamble or mention of testing.',
-		count === 0 ? 'Start with the main decision in the goal. Leave one detail to clarify. Stay with the specific options in the goal. Do not introduce other providers.'
+		shared && profile === 'comparing'
+			? count === 0
+				? 'Ask about the specific differences requested in the goal. Name the options if provided. For a general comparison, ask what each includes and costs. Leave the decision to your user.'
+				: 'Write a separate question about another concrete part of the goal, such as the first action or requirement to get started for each option. Keep any named options explicit. Do not assume an earlier answer, ask what to prioritize, or invent constraints.'
+			: count === 0 ? 'Start with the main decision in the goal. Leave one detail to clarify. Stay with the specific options in the goal. Do not introduce other providers.'
 			: shared ? 'Write the second question in advance. Do not reword or repeat the first question. Pick one separate specific detail such as a limit, example or first step. It must make sense after any possible answer. Do not assume what the doorman said.' : 'Ask one follow-up about a specific detail of the first response. Resolve the most important outstanding concern. Do not repeat the first question.',
 	].join(' ');
 }

@@ -150,7 +150,7 @@ test('comparison rejects duplicates, unconfigured keys, stale settings and untru
 	assert.equal(seen.length, 0);
 });
 test('one unavailable model preserves the other result and never scores a fallback', async () => {
-	const { run, jobs } = await fixture(true);
+	const { run, jobs, seen } = await fixture(true);
 	const {
 		json: { id },
 	} = await run({ ...start, profile: 'comparing' });
@@ -159,6 +159,10 @@ test('one unavailable model preserves the other result and never scores a fallba
 	assert.equal(rows[0].stage, 'done');
 	assert.equal(rows[1].stage, 'answer_failed');
 	assert.equal(rows[1].score, undefined);
+	const prompts = seen.filter(e => e.body.model === start.shopperModel).map(e => e.body.messages[0].content);
+	assert.match(prompts[0], /what each includes and costs/);
+	assert.match(prompts[1], /first action or requirement/);
+	assert.doesNotMatch(prompts[2], /first action or requirement/);
 });
 test('a cancelled comparison does not start later steps', async () => {
 	const { run, jobs, seen } = await fixture();
