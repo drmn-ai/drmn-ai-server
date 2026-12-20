@@ -82,6 +82,7 @@ Open **Settings → Environment Variables** and add each of these for **Producti
 | `DOORMAN_ALIASES` | From the form, or the line you wrote in step 2. |
 | `VISITOR_SALT` | From the form. Mark it **Sensitive**. |
 | `XAI_API_KEY` | Default chat key, and the key xAI voice uses. Mark it **Sensitive**. If `ai.api_key_env` names another variable, set that one for chat instead. |
+| `ANTHROPIC_API_KEY` | For Claude, set `ai.base_url` to `https://api.anthropic.com/v1`, `ai.api_key_env` to `ANTHROPIC_API_KEY` and `ai.model` to `claude-haiku-5-5`, `claude-sonnet-5-5` or `claude-opus-5-5`. Keep the actual key in the server environment or the site key manager. Voice uses a separate key. |
 | `META_API_KEY` | Optional for [Meta Muse](https://dev.meta.ai/docs/models). Set `ai.base_url` to `https://api.meta.ai/v1`, `ai.api_key_env` to `META_API_KEY` and `ai.model` to `muse-spark-1.3` or another supported Muse chat model. Voice uses a separate key. |
 | `DOORMAN_VOICE_PROVIDER` | Optional. `xai` (default), `openai`, `gemini` or `deepgram`, for sites that omit `voice_provider`. A site's own value wins. |
 | `OPENAI_API_KEY` / `GEMINI_API_KEY` | Only when voice is on OpenAI or Gemini while chat is on another provider. Mark it **Sensitive**. With chat on the same provider, voice uses the chat key, unless the site sets `ai.voice_key_env`: then voice always uses the variable it names. |

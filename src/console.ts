@@ -166,7 +166,7 @@ export function createConsole(db: Db, sites: SiteConfig[], env: Env, counter: Ca
 	async function handle(
 		request: Request,
 		host: string,
-		preview?: (config: SiteConfig, input: Record<string, unknown>, keys: Credentials) => Promise<Response>,
+		preview?: (config: SiteConfig, input: Record<string, unknown>, keys: Credentials, resolve: (provider:string,model:string,ref:string)=>{site:SiteConfig;apiKey:string}|null) => Promise<Response>,
 	): Promise<Response> {
 		const target = new URL(request.url).searchParams.get('site') ?? host;
 		const site = sites.find((s) => s.domain === target);
@@ -249,7 +249,16 @@ export function createConsole(db: Db, sites: SiteConfig[], env: Env, counter: Ca
 				return reply(400, { error: 'Invalid preview mode' });
 			if ('shopperModel' in data && !picked.chat?.models.includes(data.shopperModel))
 				return reply(400, { error: 'Invalid shopper model' });
-			return preview(effective, data, resolved);
+			// Resolve each comparison from the original deployment and the same settings revision.
+			// No client-provided endpoint, key material, or per-model instruction changes.
+			return preview(effective, data, resolved, (provider, model, ref) => {
+				const fields = {...changes,chat_provider:provider,model,chat_key:ref};
+				const {chat,invalidChat}=selection(site,env,fields);
+				if(invalidChat||!chat)return null;
+				const config=apply(site,base,fields,env);
+				const key=credentials(config,env,current.provider_keys,fields).chat ?? env[config.ai.api_key_env];
+				return key?.trim()?{site:config,apiKey:key.trim()}:null;
+			});
 		}
 		if ('mode' in data || 'messages' in data) return reply(400, { error: 'Unexpected preview data' });
 		const updated = now();

@@ -21,7 +21,7 @@ Apache License 2.0. See [LICENSE](LICENSE). Copyright 2026 Arnaud Budkiewicz.
 - **Vercel** runs it. `vercel.json` builds with `npm ci` and `npm run typecheck`, serves `public/`, and sends every path except `/assets/*` to `api/index.ts` (60s). `api/maintain.ts` is a private scheduled function with no public URL. It runs at 10:17 UTC (`17 10 * * *`): recrawl, close conversations idle for a day, delete closed ones after 90 days, and drop expired cache rows.
 - **Postgres** holds sessions, conversations, pages, captured leads, and rate-limit counters. The driver uses `prepare: false`, so a pooled URL works. Tables are created on the first request and by `npm run migrate`. There is no migrations directory. The schema is `SCHEMA` in `src/store.ts`.
 
-Chat and voice are chosen separately. Chat calls an OpenAI-compatible `POST {ai.base_url}/chat/completions` with the key named by `ai.api_key_env`. The example site uses xAI (`https://api.x.ai/v1`, `grok-4.7`, `reasoning_effort: low`). Any host that speaks that chat API works: set `ai.base_url`, `ai.model`, and `ai.api_key_env`. That includes OpenAI (`https://api.openai.com/v1`, for example `gpt-6.2-sol`) and Gemini through Google's OpenAI-compatible address (`https://generativelanguage.googleapis.com/v1beta/openai/`, for example `gemini-3.8-flash`). GPT-5, GPT-6, Gemini 3 and later, and Grok get `reasoning_effort: low`. Voice does not follow that host. `voice_provider` is `xai` by default (Grok Voice), `openai` (OpenAI Realtime over WebRTC), `gemini` (Gemini Live), or `deepgram` for [Deepgram's Voice Agent](https://developers.deepgram.com/docs/build-a-voice-agent). See [Voice providers](#voice-providers).
+Chat and voice are chosen separately. Claude uses the native [Messages API](https://platform.claude.com/docs/en/api/messages/create). Other chat providers use an OpenAI-compatible `POST {ai.base_url}/chat/completions` with the key named by `ai.api_key_env`. The example site uses xAI (`https://api.x.ai/v1`, `grok-4.7`, `reasoning_effort: low`). Any host that speaks that chat API works: set `ai.base_url`, `ai.model`, and `ai.api_key_env`. That includes OpenAI (`https://api.openai.com/v1`, for example `gpt-6.2-sol`) and Gemini through Google's OpenAI-compatible address (`https://generativelanguage.googleapis.com/v1beta/openai/`, for example `gemini-3.8-flash`). GPT-5, GPT-6, Gemini 3 and later, and Grok get `reasoning_effort: low`. Voice does not follow that host. `voice_provider` is `xai` by default (Grok Voice), `openai` (OpenAI Realtime over WebRTC), `gemini` (Gemini Live), or `deepgram` for [Deepgram's Voice Agent](https://developers.deepgram.com/docs/build-a-voice-agent). See [Voice providers](#voice-providers).
 
 The assistant gives information from public pages. It cannot book, sign up, or change accounts. When it cannot answer, or the visitor wants a person (pricing, a demo, a booking, a callback), it can ask for an email and save that request. See [Lead capture](#lead-capture).
 
@@ -394,7 +394,7 @@ The console calls `GET /v1/console?site=<agent-domain>` on the first managed hos
 
 Writes require `DOORMAN_PUBLISH=enabled`. A JSON POST containing the current `revision` and a `changes` object applies validated fields to one site. A stale revision returns 409. Settings are stored separately in Postgres. Restoring a field to its deployment value removes the override. Updated settings propagate to running instances in about ten seconds. Agent discovery documents can be cached for five minutes. Disabling publishing keeps existing overrides. Removing a site from management reverts that site to its environment configuration.
 
-The Models page lists xAI, OpenAI and Google Gemini for chat and voice, plus Meta Muse for chat and personal agents and Deepgram for voice. A custom OpenAI-compatible chat endpoint appears when defined on the site. The settings snapshot includes preset IDs and key availability. It never includes a provider secret. A configured key indicates presence only. Check your provider's account access and charges before testing.
+The Models page lists xAI, OpenAI and Google Gemini for chat and voice, plus Anthropic Claude and Meta Muse for chat and personal agents and Deepgram for voice. A custom OpenAI-compatible chat endpoint appears when defined on the site. The settings snapshot includes preset IDs and key availability. It never includes a provider secret. A configured key indicates presence only. Check your provider's account access and charges before testing.
 
 #### Optional site keys in Admin
 
@@ -423,11 +423,31 @@ The default model is always included. An empty list locks that model selector to
 
 Managed sites count successful website chat responses and voice session grants in daily UTC buckets from activation. Reporting also uses current limit counters, existing agent conversation and lead totals, and the latest page index. No new visitor identifiers or transcripts are collected.
 
+### Anthropic Claude
+
+For self-hosting, manual installs and Wix, put the Anthropic key in the server environment as `ANTHROPIC_API_KEY` and configure the site's `ai` object as follows.
+
+```json
+{"base_url":"https://api.anthropic.com/v1","api_key_env":"ANTHROPIC_API_KEY","model":"claude-haiku-5-5"}
+```
+
+Use this exact base URL. The server adds `/messages`, maps system instructions, tool calls and results to Anthropic's format and sends the key in `x-api-key`. Haiku 5.5 is the preset. Sonnet 5.5 and Opus 5.5 are available as `claude-sonnet-5-5` and `claude-opus-5-5`. In Admin select **Models → Anthropic Claude**, test the key, then save it to the draft. Chat, personal agents and Mystery shopper use your selected provider. Voice stays separate. Provider charges and model permissions apply.
+
 ### Meta Muse
 
 Choose **Models → Chat & personal agents → Meta Muse**. Select a model, add a Meta Model API key, test the connection and save it to the draft. Check the result in Playground before publishing. The preset uses Spark 1.3. Spark 1.2 and 1.1, Ember 1.1 and 1.0, and Wonder 1.0 are also available. Model access and charges depend on your [Meta account](https://dev.meta.ai/docs/models). Meta receives the instructions, relevant content, tools and conversation for these requests. Voice uses its separate provider and key.
 
 For manual installs and Wix, put `META_API_KEY` in the server environment. Set the site's `ai` fields in `DOORMAN_SITES` to `{"base_url":"https://api.meta.ai/v1","api_key_env":"META_API_KEY","model":"muse-spark-1.3"}`. Keep the key out of the configuration JSON and embed code. Existing model allowlists still apply.
+
+### Compare models
+
+Use **Playground → Compare models** with either site's published context or a draft. Pick a visitor, edit the goal and select two to four models. One shopper writes two questions in advance. The server runs each candidate in a separate conversation through isolated Playground previews. A personal agent is simulated. All customer tools are inert. The same reviewer evaluates each transcript without provider IDs, model labels or timing. Check the replies yourself before changing providers.
+
+Quality awards 2 for clear, 1 for partial and 0 for missing on each of three criteria (answer, visitor confidence and next step). Average reply time spans site lookup and all provider requests for each of the two replies. Estimated answer cost counts reported prompt, cached prompt and output tokens for all successful completion requests. The total includes generating the two questions and one review per model. Each test uses 2 + 3 × the number of models in Playground steps. Tool calls, retries and provider-specific charges can change the bill. Missing prices or token data are marked unavailable.
+
+Standard USD text rates in `src/cost.ts` use [Anthropic](https://platform.claude.com/docs/en/about-claude/pricing), [xAI](https://docs.grok.com/developers/models), [Meta](https://dev.meta.ai/docs/pricing-rate-limits), [OpenAI](https://developers.openai.com/api/docs/pricing) and [Gemini](https://aistudio.google.com/docs/pricing) list prices, with [Google Cloud global pricing](https://cloud.google.com/model-garden/pricing) as a reference for Argon. Provider bills can differ with service tiers, free credits, discounts and rate changes.
+
+`POST /v1/console/compare` is owner-only. A start takes the same revision, mode and changes as a preview, with `profile`, `goal`, `shopperModel` and `models` (each has a provider, model and opaque key ref, empty for deployment). Only configured, allowed choices on that site work. Use the returned id for status or cancel. Test prompts, responses, timing, usage and feedback expire after 15 minutes in the site server cache. The browser remembers only the comparison id for reopening. Cancellation prevents subsequent steps. Ongoing requests may still be billed.
 
 ### Private Playground
 

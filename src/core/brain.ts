@@ -6,6 +6,7 @@
 import type { Knowledge, PageHit } from './knowledge.ts';
 import { handoffInstructions } from '../leads.ts';
 import { orderInstructions } from '../orders.ts';
+import { chatTransport } from '../claude.ts';
 import { postJson } from '../http.ts';
 
 export interface ChatMessage {
@@ -76,7 +77,7 @@ export class ChatBrain implements Brain {
 	constructor(knowledge: Knowledge, settings: BrainSettings, post: typeof postJson = postJson) {
 		this.knowledge = knowledge;
 		this.settings = settings;
-		this.post = post;
+		this.post = chatTransport(post);
 	}
 
 	async reply(messages: ChatMessage[], context: BrainContext): Promise<string> {

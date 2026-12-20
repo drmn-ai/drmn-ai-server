@@ -5,6 +5,7 @@
 import { agentPage, agentTests } from './agent-test.ts';
 import { bridgeRevision, keyDocument, type Transport } from './agent-bridge.ts';
 import { createConsole } from './console.ts';
+import { comparison } from './comparison.ts';
 import { playground } from './playground.ts';
 import { siteBrain } from './site-brain.ts';
 import { createHash, createHmac } from 'node:crypto';
@@ -232,6 +233,8 @@ export function createApp(deps: AppDeps): Hono {
 	app.post('/v1/console/records', (c) => controls.handle(c.req.raw, c.req.header('host')?.toLowerCase() ?? ''));
 	app.post('/v1/console/wordpress', (c) => controls.handle(c.req.raw, c.req.header('host')?.toLowerCase() ?? ''));
 	app.all('/v1/console', (c) => controls.handle(c.req.raw, c.req.header('host')?.toLowerCase() ?? ''));
+	app.post('/v1/console/compare', (c) => controls.handle(c.req.raw, c.req.header('host')?.toLowerCase() ?? '',
+		(config,input,keys,resolve) => comparison(config,input,keys.chat ?? env[config.ai.api_key_env],resolve,deps)));
 	app.post('/v1/console/voice', (c) => controls.handle(c.req.raw, c.req.header('host')?.toLowerCase() ?? '',
 		(config, input, keys) => voicePreview(config, input, deps, env, keys.voice)));
 	app.all('/v1/console/playground', (c) => controls.handle(c.req.raw, c.req.header('host')?.toLowerCase() ?? '',

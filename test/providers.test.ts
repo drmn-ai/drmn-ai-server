@@ -18,7 +18,7 @@ test('missing providers are browsable, but cannot be tested or published', async
 	const { call, provider } = await testApp({ env });
 	const initial = (await call('GET', path, undefined, headers)).json;
 	const catalog = initial.providers as ReturnType<typeof providerOptions>;
-	assert.deepEqual(catalog.chat.map(o => [o.id, o.status]), [['xai','configured'], ['openai','missing'], ['gemini','missing'], ['meta','missing']]);
+	assert.deepEqual(catalog.chat.map(o => [o.id, o.status]), [['xai','configured'], ['openai','missing'], ['gemini','missing'], ['meta','missing'], ['anthropic','missing']]);
 	assert.deepEqual(catalog.voice.map(o => o.id), ['xai','openai','gemini','deepgram']);
 	assert.ok(catalog.voice[2].voices.includes('Kore'));
 	assert.ok(catalog.chat[1].models.includes(openai.model));

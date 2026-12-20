@@ -1,6 +1,7 @@
 /** Fixed server-owned destinations and presets, matching WordPress ProviderCatalog.
  * Only IDs, lists of choices and availability cross the console boundary.
  */
+import { CLAUDE_BASE, CLAUDE_MODELS } from './claude.ts';
 import type { SiteConfig } from './sites.ts';
 import { readDeepgramConfig, type VoiceProvider } from './voice/deepgram.ts';
 import { GEMINI_OPENAI_BASE, OPENAI_API, REALTIME_DEFAULTS, REALTIME_PROVIDERS, voiceKeyEnv, type RealtimeProvider } from './voice/realtime.ts';
@@ -11,11 +12,12 @@ type Option = {
 	id: string; models: string[]; voices: string[];
 	status: 'configured' | 'missing' | 'restricted' | 'invalid';
 };
-export const CHAT_PROVIDERS = [...REALTIME_PROVIDERS, 'meta'] as const;
+export const CHAT_PROVIDERS = [...REALTIME_PROVIDERS, 'meta', 'anthropic'] as const;
 export type ChatProvider = typeof CHAT_PROVIDERS[number];
-export const chatKeyEnv = (id: ChatProvider) => id === 'meta' ? 'META_API_KEY' : REALTIME_DEFAULTS[id].key_env;
-export const urls = { meta: 'https://api.meta.ai/v1', xai: 'https://api.x.ai/v1', openai: OPENAI_API, gemini: GEMINI_OPENAI_BASE.replace(/\/+$/, '') };
+export const chatKeyEnv = (id: ChatProvider) => id === 'anthropic' ? 'ANTHROPIC_API_KEY' : id === 'meta' ? 'META_API_KEY' : REALTIME_DEFAULTS[id].key_env;
+export const urls = { anthropic: CLAUDE_BASE, meta: 'https://api.meta.ai/v1', xai: 'https://api.x.ai/v1', openai: OPENAI_API, gemini: GEMINI_OPENAI_BASE.replace(/\/+$/, '') };
 const chatModels = {
+	anthropic: CLAUDE_MODELS,
 	meta: ['muse-spark-1.3', 'muse-spark-1.2', 'muse-spark-1.1', 'muse-ember-1.1', 'muse-ember-1.0', 'muse-wonder-1.0'],
 	xai: ['grok-4.7', 'grok-4.6', 'grok-4.3'],
 	openai: ['gpt-6.2-sol', 'gpt-6.3-astra', 'gpt-6-luna', 'gpt-5.5', 'gpt-5.4-mini'],

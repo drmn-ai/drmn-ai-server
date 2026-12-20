@@ -1,0 +1,260 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { testApp, SITE } from './helpers.ts';
+import { chatTransport, CLAUDE_BASE } from '../src/claude.ts';
+import { meter } from '../src/cost.ts';
+import { sitesFromEnv } from '../src/sites.ts';
+import type { postJson } from '../src/http.ts';
+
+const auth = { Authorization: 'Bearer ' + 'private-console-'.repeat(3) };
+const env = {
+	DOORMAN_CONTROL_KEY: auth.Authorization.slice(7),
+	DOORMAN_CONTROL_HOSTS: SITE.domain,
+	ANTHROPIC_API_KEY: 'claude-only',
+};
+const path = '/v1/console/compare';
+const models = [
+	{ provider: 'xai', model: 'grok-4.7', ref: '' },
+	{ provider: 'anthropic', model: 'claude-haiku-5-5', ref: '' },
+];
+const start = {
+	action: 'start',
+	models,
+	revision: 0,
+	changes: { instructions: 'Draft site prompt' },
+	mode: 'draft',
+	profile: 'budget',
+	goal: 'How much?',
+	shopperModel: 'grok-4.3',
+};
+const finding = { reply: 1, finding: 'Specific', suggestion: 'Keep it', status: 'clear' };
+const review = JSON.stringify({
+	summary: 'I can decide.',
+	answer: finding,
+	confidence: { ...finding, status: 'partial' },
+	nextStep: { ...finding, status: 'missing' },
+});
+const response = (json: object) => ({ status: 200, headers: new Headers(), body: JSON.stringify(json) });
+const native = (text: string) =>
+	response({
+		content: [{ type: 'text', text }],
+		stop_reason: 'end_turn',
+		usage: { input_tokens: 1000, output_tokens: 100 },
+	});
+async function fixture(fail = false) {
+	const seen: { url: string; key: string; body: any }[] = [];
+	const post: typeof postJson = async (url, h, raw) => {
+		const body = raw as any;
+		seen.push({ url, key: h['x-api-key'] ?? h.Authorization, body });
+		if (url === CLAUDE_BASE + '/messages') return fail ? null : native('Claude reply');
+		let content = 'Grok reply';
+		if (body.model === 'grok-4.3') {
+			const n = JSON.parse(body.messages[1].content).transcript.length;
+			content = n === 4 ? review : n === 0 ? 'What is free?' : 'What are my costs?';
+		}
+		return response({
+			choices: [{ message: { content } }],
+			usage: {
+				prompt_tokens: 100,
+				prompt_tokens_details: { cached_tokens: 40 },
+				completion_tokens: 10,
+				total_tokens: 115,
+			},
+		});
+	};
+	const { call, jobs, db } = await testApp({ env, post });
+	const run = (input: object) => call('POST', path, { revision: 0, mode: 'published', changes: {}, ...input }, auth);
+	return { call, run, jobs, seen, db };
+}
+test('one shared mission, isolated conversations, blind reviews and usage including reasoning and cache', async () => {
+	const { call, run, jobs, seen } = await fixture();
+	const before = await call('GET', '/v1/console', undefined, auth);
+	const res = await run(start);
+	assert.equal(res.status, 200);
+	await Promise.all(jobs);
+	const { json, headers } = await run({ id: res.json.id, action: 'status' });
+	assert.match(String(headers.get('cache-control')), /no-store/);
+	assert.equal(json.state, 'complete');
+	assert.equal(seen.length, 8);
+	const rows = json.rows as any[];
+	for (const row of rows) {
+		assert.equal(row.score, 3);
+		assert.equal(row.replies.length, 2);
+		assert.ok(row.replies.every((r: any) => r.ms >= 0));
+		assert.equal(row.usage.requests, 2);
+		assert.equal(row.review.requests, 1);
+	}
+	assert.equal(rows[0].usage.usd, (2 * (60 * 2 + 40 * 0.5 + 15 * 6)) / 1e6);
+	assert.equal(rows[1].usage.usd, 0.0003);
+	for (const { body, key } of seen.filter((e) => e.body.model !== 'grok-4.3')) {
+		const claude = body.model === 'claude-haiku-5-5';
+		assert.equal(key, claude ? 'claude-only' : 'Bearer test-key');
+		const transcript = JSON.stringify(body);
+		assert.match(transcript, /Draft site prompt/);
+		assert.match(transcript, /What is free/);
+		assert.doesNotMatch(transcript, claude ? /Grok reply/ : /Claude reply/);
+	}
+	assert.equal(
+		seen.filter((e) => e.body.model !== 'grok-4.3' && JSON.stringify(e.body).includes('What are my costs?')).length,
+		2
+	);
+	for (const { body } of seen.filter((e) => e.body.model === 'grok-4.3'))
+		assert.doesNotMatch(JSON.stringify(body), /Draft site prompt|claude-haiku|grok-4.7/);
+	assert.doesNotMatch(JSON.stringify(json), /test-key|claude-only|Draft site prompt/);
+	assert.deepEqual((await call('GET', '/v1/console', undefined, auth)).json, before.json);
+});
+test('comparison rejects duplicates, unconfigured keys, stale settings and untrusted models before spending', async () => {
+	const { call, run, seen } = await fixture();
+	assert.equal((await call('POST', path, start)).status, 404);
+	assert.equal((await run({ ...start, revision: 2 })).status, 409);
+	for (const extra of [
+		{ models: models.slice(0, 1) },
+		{ models: [...models, models[0]] },
+		{ models: [models[0], { ...models[1], ref: 'another-site' }] },
+		{ models: [models[0], { ...models[1], model: 'other' }] },
+		{ shopperModel: 'claude-haiku-5-5' },
+		{ mode: 'published' },
+		{ profile: 'invalid' },
+	]) {
+		assert.equal((await run({ ...start, ...extra })).status, 400);
+	}
+	assert.equal(seen.length, 0);
+});
+test('one unavailable model preserves the other result and never scores a fallback', async () => {
+	const { run, jobs } = await fixture(true);
+	const {
+		json: { id },
+	} = await run({ ...start, profile: 'comparing' });
+	await Promise.all(jobs);
+	const rows = (await run({ id, action: 'status' })).json.rows as any[];
+	assert.equal(rows[0].stage, 'done');
+	assert.equal(rows[1].stage, 'answer_failed');
+	assert.equal(rows[1].score, undefined);
+});
+test('a cancelled comparison does not start later steps', async () => {
+	const { run, jobs, seen } = await fixture();
+	const {
+		json: { id },
+	} = await run(start);
+	await run({ id, action: 'cancel' });
+	await Promise.all(jobs);
+	assert.equal((await run({ id, action: 'status' })).json.state, 'cancelled');
+	assert.ok(seen.length < 8);
+});
+test('native Claude sends system, tools and results, strips hidden blocks and does not leak the bearer header', async () => {
+	const [site] = sitesFromEnv(
+		JSON.stringify([
+			{ id: 'test', domain: 'test.com', website: 'https://test.com', name: 'Test', ai: { base_url: CLAUDE_BASE } },
+		])
+	);
+	assert.equal(site.ai.api_key_env, 'ANTHROPIC_API_KEY');
+	assert.equal(site.ai.model, 'claude-haiku-5-5');
+	const post = chatTransport(async (url, h, raw) => {
+		assert.equal(url, CLAUDE_BASE + '/messages');
+		assert.equal(h.Authorization, undefined);
+		assert.equal(h['x-api-key'], 'test');
+		const data = raw as any;
+		assert.equal(data.system, 'instructions');
+		assert.equal(data.tools[0].input_schema.type, 'object');
+		assert.equal(data.messages[2].content[0].tool_use_id, 'id');
+		assert.deepEqual(data.messages[1].content[0].input, { name: 'item' });
+		return response({
+			stop_reason: 'tool_use',
+			content: [
+				{ type: 'thinking', thinking: 'private' },
+				{ type: 'tool_use', id: 'new', name: 'find', input: {} },
+			],
+		});
+	});
+	const result = await post(
+		CLAUDE_BASE + '/chat/completions',
+		{ Authorization: 'Bearer test' },
+		{
+			model: site.ai.model,
+			tools: [{ function: { name: 'find', parameters: { type: 'object' } } }],
+			messages: [
+				{ role: 'system', content: 'instructions' },
+				{ role: 'user', content: 'hi' },
+				{ role: 'assistant', tool_calls: [{ id: 'id', function: { name: 'find', arguments: '{"name":"item"}' } }] },
+				{ role: 'tool', tool_call_id: 'id', content: 'ok' },
+			],
+		}
+	);
+	assert.doesNotMatch(result!.body, /private/);
+	assert.equal(JSON.parse(result!.body).choices[0].message.tool_calls[0].id, 'new');
+});
+test('incomplete usage or custom rates do not become free answers', async () => {
+	for (const [provider, usage] of [
+		['xai', {}],
+		['custom', { prompt_tokens: 1, completion_tokens: 1 }],
+	] as const) {
+		const m = meter(provider, 'grok-4.7', async () => response({ usage }));
+		await m.post('url', {}, {});
+		assert.equal(m.usage.usd, null);
+	}
+});
+
+test('a tested and saved site Claude key works for draft, comparison and published chat only', async () => {
+	const seen: string[] = [];
+	const { call, jobs } = await testApp({
+		env: { ...env, ANTHROPIC_API_KEY: undefined, DOORMAN_PUBLISH: 'enabled', DOORMAN_KEYS_MASTER: 'a'.repeat(64) },
+		post: async (url: string, h: Record<string, string>, data: any) => {
+			if (url === CLAUDE_BASE + '/messages') {
+				seen.push(h['x-api-key']);
+				return native('OK');
+			}
+			assert.equal(h.Authorization, 'Bearer test-key');
+			const content =
+				data.model === 'grok-4.3'
+					? ['First?', 'Second?', null, null, review][JSON.parse(data.messages[1].content).transcript.length]
+					: 'Answer';
+			return response({ choices: [{ message: { content } }] });
+		},
+	});
+	const candidate = {
+		revision: 0,
+		provider: 'anthropic',
+		model: 'claude-haiku-5-5',
+		channel: 'chat',
+		value: 'claude-test-secret',
+		ref: '',
+	};
+	const key = '/v1/console/keys';
+	assert.equal((await call('POST', key, { ...candidate, action: 'test', channel: 'voice' }, auth)).status, 400);
+	const test = await call('POST', key, { ...candidate, action: 'test' }, auth);
+	assert.equal(test.json.result, 'connected');
+	const saved = await call(
+		'POST',
+		key,
+		{ ...candidate, action: 'save', proof: test.json.proof, until: test.json.until },
+		auth
+	);
+	assert.equal(saved.json.result, 'saved');
+	const changes = { chat_provider: 'anthropic', model: candidate.model, chat_key: saved.json.id };
+	const messages = [{ role: 'user', content: 'Hi' }];
+	const preview = await call(
+		'POST',
+		'/v1/console/playground',
+		{ changes, revision: 0, mode: 'draft', messages, scenario: 'normal', channel: 'agent' },
+		auth
+	);
+	assert.equal(preview.json.answer, 'OK');
+	const compare = await call(
+		'POST',
+		path,
+		{ ...start, models: [models[0], { ...models[1], ref: saved.json.id }] },
+		auth
+	);
+	await Promise.all(jobs);
+	const state = await call(
+		'POST',
+		path,
+		{ id: compare.json.id, revision: 0, mode: 'published', changes: {}, action: 'status' },
+		auth
+	);
+	assert.equal((state.json.rows as any[])[1].stage, 'done');
+	assert.doesNotMatch(JSON.stringify(state.json), /claude-test-secret/);
+	assert.equal((await call('POST', '/v1/console', { revision: 0, changes }, auth)).status, 200);
+	await call('POST', '/v1/chat', { messages }, { Origin: SITE.origins[0] });
+	assert.deepEqual(seen, Array(5).fill(candidate.value));
+});
