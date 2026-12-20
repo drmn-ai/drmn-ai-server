@@ -1,6 +1,7 @@
 import { setTimeout as sleep } from 'node:timers/promises';
 import { randomBytes } from 'node:crypto';
 import { askAgent, type Transport } from './agent-bridge.ts';
+import { chatProvider } from './providers.ts';
 import { isProfile } from './shopper.ts';
 import { runGuest, type Turn, type GuestDeps } from './guest-agent.ts';
 import type { postJson } from './http.ts';
@@ -35,7 +36,7 @@ export function agentTests(db: Db, cache: Cache, send: Transport, defer: (work: 
 		const limits = new Limits(cache, site.id);
 		const allow = async () => await limits.allow('playground', 20, 300) && await limits.allow('playground_daily', 300, 86400);
 		const shopper = action === 'shopper';
-		if ((data.mode !== 'published' && !(shopper && data.mode === 'draft')) || typeof revision !== 'number') return reply({}, 400);
+		if ((data.mode !== 'published' && !((shopper || action === 'review') && data.mode === 'draft')) || typeof revision !== 'number') return reply({}, 400);
 		if (action === 'start' || action === 'guest' || action === 'invite' || shopper) {
 			const profile = shopper && isProfile(data.profile) ? data.profile : undefined;
 			if (shopper && !profile) return reply({}, 400);
@@ -43,7 +44,7 @@ export function agentTests(db: Db, cache: Cache, send: Transport, defer: (work: 
 			if (channel === 'web' ? !site.chat : !site.agents) return reply({}, 409);
 			const guest = action === 'guest' || shopper;
 			const audit = profile ? {
-				profile, channel, mode: data.mode, model: site.ai.model,
+				profile, channel, mode: data.mode, provider: chatProvider(site), model: site.ai.model,
 				shopperModel: typeof data.shopperModel === 'string' ? data.shopperModel : site.ai.model,
 				signed: channel === 'agent' && data.mode === 'published',
 			} : undefined;
@@ -84,6 +85,7 @@ export function agentTests(db: Db, cache: Cache, send: Transport, defer: (work: 
 			// allowlist. Neither a new goal nor a client-supplied transcript can replace evidence.
 			const { audit, turns, goal, receipt } = run;
 			if (!audit || !goal || turns?.length !== 4 || audit.shopperModel !== data.shopperModel ||
+				audit.mode !== data.mode || audit.provider !== chatProvider(site) || audit.model !== site.ai.model ||
 				(audit.signed && !receipt)) return reply({}, 400);
 			const apiKey = env[site.ai.api_key_env];
 			if (!apiKey) return reply({}, 503);

@@ -12,7 +12,7 @@ export type Turn = { speaker: 'guest' | 'doorman' | 'report'; text: string; ms: 
 export type GuestDeps = {
 	site: SiteConfig;
 	db: Db;
-	audit?: { profile: Profile; channel: string; mode: string; shopperModel: string; signed: boolean };
+	audit?: { profile: Profile; provider: string; model: string; channel: string; mode: string; shopperModel: string; signed: boolean };
 	revision: number;
 	goal: string;
 	cache: Cache;

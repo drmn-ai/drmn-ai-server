@@ -3,6 +3,7 @@
  * server, never from a widget. Only presentation, instructions, switches and
  * approved model IDs and bounded usage settings may be changed. The separate records route requires write access.
  */
+import { applyProviders, providerFields, providerKeys, selection } from './providers.ts';
 import { records } from './records.ts';
 import { wordpress } from './wordpress.ts';
 import { timingSafeEqual } from 'node:crypto';
@@ -26,22 +27,9 @@ const lengths: Record<string, number> = {
 	no_person: 500,
 };
 
-// The deployment owns each provider, credential, default and optional allowlist.
-// Never take a host, key variable or arbitrary provider model from a browser.
-function modelChoices(s: SiteConfig) {
-	const xai = new URL(s.ai.base_url).hostname === 'api.x.ai';
-	const chat = s.ai.models ?? (xai ? ['grok-4.7', 'grok-4.6', 'grok-4.3'] : []);
-	const voice = s.ai.voice_models ?? (s.voice_provider === 'xai' ? ['grok-voice-latest', 'grok-voice-3.0'] : []);
-	return {
-		model: [...new Set([s.ai.model, ...chat])],
-		voice_model: s.voice_provider === 'deepgram' ? [] : [...new Set([s.ai.voice_model, ...voice])],
-	};
-}
-
 function defaults(s: SiteConfig, env: Env): Fields {
 	return {
-		model: s.ai.model,
-		...(s.voice_provider === 'deepgram' ? {} : { voice_model: s.ai.voice_model }),
+		...providerFields(s),
 		assistant_name: s.assistant_name,
 		instructions: s.instructions,
 		about: s.about,
@@ -76,7 +64,7 @@ function valid(s: SiteConfig, base: Fields, key: string, value: unknown): boolea
 			(key === 'invite_delay' ? value >= 0 && value <= 120 : value >= 1 && value <= Number(base[key]))
 		);
 	if (typeof value !== 'string' || value.includes('\0')) return false;
-	if (key === 'model' || key === 'voice_model') return modelChoices(s)[key].includes(value);
+	if (providerKeys.includes(key)) return true; // Validate the merged provider and model together.
 	if (key === 'color') return /^#[0-9a-f]{6}$/i.test(value);
 	if (key === 'position') return WIDGET_POSITIONS.some((p) => p === value);
 	return (
@@ -85,15 +73,12 @@ function valid(s: SiteConfig, base: Fields, key: string, value: unknown): boolea
 	);
 }
 
-function apply(s: SiteConfig, base: Fields, changes: Fields): SiteConfig {
+function apply(s: SiteConfig, base: Fields, changes: Fields, env: Env): SiteConfig {
 	const result = structuredClone(s);
+	applyProviders(result, s, env, changes);
 	for (const [key, value] of Object.entries(changes)) {
 		if (!valid(s, base, key, value)) continue;
 		switch (key) {
-			case 'model':
-			case 'voice_model':
-				result.ai[key] = String(value);
-				break;
 			case 'title':
 			case 'subtitle':
 			case 'greeting':
@@ -191,16 +176,21 @@ export function createConsole(db: Db, sites: SiteConfig[], env: Env) {
 			return env.DOORMAN_PUBLISH === 'enabled' ? records(request, db, site) : reply(403, { error: 'Read only' });
 		if (new URL(request.url).pathname === '/v1/console/wordpress') return wordpress(request, db);
 		const base = defaults(site, env);
+		const modelInfo = (effective: SiteConfig) => {
+			const { options, chat, voice } = selection(site, env, providerFields(effective));
+			return {
+				model: effective.ai.model, voiceProvider: effective.voice_provider,
+				providers: options, models: { model: chat!.models, voice_model: voice!.models },
+			};
+		};
 		const current = await read(site, true);
 		if (!preview && request.method === 'GET') {
-			const effective = apply(site, base, current.changes);
+			const effective = apply(site, base, current.changes, env);
 			return reply(200, {
 				domain: site.domain,
 				name: site.name,
 				website: site.website,
-				model: effective.ai.model,
-				models: modelChoices(site),
-				voiceProvider: site.voice_provider,
+				...modelInfo(effective),
 				orderLookup: Boolean(site.orders.url),
 				revision: current.revision,
 				updated: current.updated,
@@ -231,13 +221,20 @@ export function createConsole(db: Db, sites: SiteConfig[], env: Env) {
 			if (value === base[field]) delete changes[field];
 			else changes[field] = value as Fields[string];
 		}
+		const picked = selection(site, env, changes);
+		const invalid = picked.invalidChat || picked.invalidVoice;
+		if (invalid) return reply(400, { error: 'Invalid provider selection', field: invalid });
+		for (const [provider, keys] of [[picked.chat, ['chat_provider', 'model']], [picked.voice, ['voice_provider', 'voice_model', 'voice_name']]] as const) {
+			if (provider?.status !== 'configured' && keys.some(k => Object.hasOwn(edits, k)))
+				return reply(400, { error: 'Provider unavailable', field: keys[0] });
+		}
 		// Only the separate preview route supplies this callback. No settings write or live cache update.
 		if (preview) {
 			if (data.mode !== 'draft' && (data.mode !== 'published' || Object.keys(edits).length))
 				return reply(400, { error: 'Invalid preview mode' });
-			if ('shopperModel' in data && !modelChoices(site).model.includes(data.shopperModel))
+			if ('shopperModel' in data && !picked.chat?.models.includes(data.shopperModel))
 				return reply(400, { error: 'Invalid shopper model' });
-			return preview(apply(site, base, changes), data);
+			return preview(apply(site, base, changes, env), data);
 		}
 		if ('mode' in data || 'messages' in data) return reply(400, { error: 'Unexpected preview data' });
 		const updated = now();
@@ -253,13 +250,13 @@ export function createConsole(db: Db, sites: SiteConfig[], env: Env) {
 					);
 		if (count !== 1) return conflict();
 		cache.delete(site.id);
-		const effective = apply(site, base, changes);
-		return reply(200, { revision: current.revision + 1, updated, model: effective.ai.model, settings: defaults(effective, env) });
+		const effective = apply(site, base, changes, env);
+		return reply(200, { revision: current.revision + 1, updated, ...modelInfo(effective), settings: defaults(effective, env) });
 	}
 	async function config(s: SiteConfig) {
 		if (!managed.has(s.id)) return { revision: 0, config: s };
 		const row = await read(s);
-		return { revision: row.revision, config: row.revision ? apply(s, defaults(s, env), row.changes) : s };
+		return { revision: row.revision, config: row.revision ? apply(s, defaults(s, env), row.changes, env) : s };
 	}
 	async function record(site: string, kind: 'chat' | 'voice') {
 		await db.run(
