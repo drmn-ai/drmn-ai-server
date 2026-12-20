@@ -169,6 +169,42 @@ export class SiteKnowledge implements Knowledge {
 		return rows.filter((page) => !skip.has(pagePath(page.url)) && !isPlaceholder(page.body));
 	}
 
+	/** Rank public passages rather than entire pages so two questions can cite different
+	 * parts of the same policy. Never fetch links supplied by the model or the visitor. */
+	async reviewPassages(questions: string[], answers: string[]): Promise<PageHit[]> {
+		const terms = (lines: string[]) => new Set(lines.flatMap(line => words(line).slice(0, 16)));
+		const primary = terms(questions);
+		const secondary = terms(answers);
+		const origin = new URL(this.website).origin;
+		const ranked: (PageHit & { score: number })[] = [];
+		for (const page of await this.pages()) {
+			if (!URL.canParse(page.url) || page.url.length > 1000) continue;
+			const url = new URL(page.url);
+			if (url.protocol !== 'https:' || url.origin !== origin || url.username || url.password) continue;
+			const cited = answers.some(answer => answer.includes(page.url));
+			const title = clip(page.title || url.pathname, 140);
+			const candidates = [];
+			// Keep paragraph boundaries when possible, even far down a long page.
+			for (const line of cleanBody(page.body).split('\n')) {
+				const chars = [...line.trim()];
+				for (let start = 0; start < chars.length; start += 640) {
+					const excerpt = chars.slice(start, start + 720).join('').trim();
+					if (!excerpt) continue;
+					let score = 0;
+					for (const word of words(excerpt)) {
+						if (primary.has(word)) score += 3;
+						if (secondary.has(word)) score++;
+					}
+					if (score) candidates.push({ title, url: page.url, excerpt, score: score + (cited ? 3 : 0) });
+					if (start + 720 >= chars.length) break;
+				}
+			}
+			ranked.push(...candidates.sort((a, b) => b.score - a.score).slice(0, 4));
+		}
+		return ranked.sort((a, b) => b.score - a.score).slice(0, 10)
+			.map(({ title, url, excerpt }) => ({ title, url, excerpt }));
+	}
+
 	async overview(): Promise<string> {
 		const pages = await this.pages();
 		const home = pages.find((p) => p.url.replace(/\/$/, '') === this.website.replace(/\/$/, '')) ?? pages[0];

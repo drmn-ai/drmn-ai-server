@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import { purgeAgentTests } from '../src/agent-test.ts';
 import { createApp } from '../src/app.ts';
 import { freshDb, fakeProvider, SITE } from './helpers.ts';
+import { readReport, shopperPrompt } from '../src/shopper.ts';
+import { SiteKnowledge } from '../src/core/knowledge.ts';
 
 async function fixture(answer?: string, runProvider?: ReturnType<typeof fakeProvider>['post']) {
 	const { db, cache } = await freshDb();
@@ -273,6 +275,51 @@ test('all shopper profiles use two real replies and a grounded report, isolated 
 	assert.equal((await db.all("SELECT site FROM conversations WHERE site NOT LIKE 'playground:%'")).length,0);
 	for (const table of ['doorman_settings','leads','doorman_daily'])
 		assert.equal((await db.all('SELECT site FROM ' + table)).length,0);
+});
+
+test('only the reviewer receives the site’s public passages and only indexed text can become a citation', async () => {
+	const excerpt = 'Only the matchmaker can access photos. Consent is required unless disclosure is required by law.';
+	const url = new URL('/privacy', SITE.website).href;
+	const calls: string[] = [];
+	const { db, jobs, manage, other, urls } = await fixture(undefined, async (...args) => {
+		const prompt = JSON.stringify(args[2]);
+		calls.push(prompt);
+		const item = { status:'clear', reply:1, finding:'Photo consent is explained.', suggestion:'Keep the privacy link.',
+			source:1, url:'https://invented.example', excerpt:'fabrication' };
+		const output = ['Who sees my photos?', 'Only the matchmaker. ' + url, 'Do I need to consent?', 'Yes, except as required by law.',
+			JSON.stringify({ summary:'I would proceed.', answer:item, confidence:item, nextStep:{ ...item, source:null } })];
+		return fakeProvider(output[calls.length - 1]).post(...args);
+	});
+	const insert = (id: string, link: string, body: string) => db.run(
+		'INSERT INTO pages (site,url,title,body,fetched_at) VALUES (?,?,?,?,?)', [id, link, 'Privacy', body, 1]);
+	await insert(SITE.id, url, 'Unrelated boilerplate. '.repeat(200) + '\n' + excerpt);
+	await insert(other.id, url, 'Photos from another tenant.');
+	await insert(SITE.id, 'https://outside.example/photos', 'Photos offsite.');
+	const run = await (await manage('shopper',undefined,SITE.domain,{ goal:'Check photo consent', profile:'skeptic',
+		mode:'draft', changes:{about:'Private configuration'} })).json();
+	await Promise.all(jobs);
+	const result = await (await manage('status',run.id)).json();
+	assert.equal(result.state,'answered');
+	assert.equal(calls.length,5);
+	for (const i of [0,2]) assert.doesNotMatch(calls[i],/passages|Only the matchmaker can access/);
+	assert.match(calls[4],/Only the matchmaker can access/);
+	assert.doesNotMatch(calls[4],/another tenant|Photos offsite|Private configuration/);
+	assert.equal(result.report.indexedPages,1);
+	assert.deepEqual(result.report.findings[0].source,{ title:'Privacy', url, excerpt });
+	assert.equal(result.report.findings[2].source,null);
+	assert.deepEqual(urls,[]);
+	const index = new SiteKnowledge(db, SITE.id, SITE.name, SITE.website, {about:'',skip_pages:['/privacy']});
+	assert.deepEqual(await index.reviewPassages(['photos'],[]),[]);
+});
+
+test('review citations reject fabricated IDs, allow an empty index and leave offline profiles unchanged', () => {
+	const item = { status:'partial', reply:2, finding:'Unclear.', suggestion:'Check.' };
+	const json = (source: unknown) => JSON.stringify({summary:'Unsure.',answer:{...item,source},confidence:{...item,source:null},nextStep:{...item,source:null}});
+	const hits = [{title:'Terms', url:'https://example.test/terms', excerpt:'Terms apply.'}];
+	for (const id of [0,-1,2,'1',1.1,{},undefined]) assert.throws(()=>readReport(json(id),hits),/report/);
+	assert.equal(readReport(json(null),[]).indexedPages,0);
+	assert.throws(()=>readReport(json(1),[]),/report/);
+	assert.doesNotMatch(shopperPrompt('skeptic',4),/indexed passages/);
 });
 
 test('shopper rejects unknown visitors, providers and live edits, preserving evidence on malformed reports', async () => {
