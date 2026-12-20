@@ -80,24 +80,41 @@ function receipt(secret: Buffer, site: SiteConfig, provider: string, channel: Ch
 	return createHmac('sha256', signing).update(JSON.stringify([site.id, provider, channel, model, value, until])).digest('hex');
 }
 
+// Return fixed categories only. Never forward the provider body, message, headers or key.
+function claudeIssue(status: number, body: string) {
+	if (status === 401) return 'authentication';
+	if (status === 403) return 'permission';
+	if (status === 402) return 'billing';
+	if (status === 404) return 'model';
+	if (status !== 400 && status !== 429 && status !== 422) return undefined;
+	try {
+		const error = JSON.parse(body)?.error;
+		if (error?.type === 'billing_error') return 'billing';
+		if (error?.details?.error_code === 'enforced_spend_limit_reached') return 'spend';
+	} catch { /* Fall back to HTTP status. */ }
+	return status === 429 ? 'rate' : 'request';
+}
+
 async function probe(post: typeof postJson, site: SiteConfig, env: Env, provider: Provider,
 	channel: Channel, model: string, value: string) {
 	let status = 0;
+	let issue: string | undefined;
 	const send: typeof postJson = async (url, headers, body) => {
 		const result = await post(url, headers, body, 18000);
 		status = result?.status ?? 0;
+		if (provider === 'anthropic' && result) issue = claudeIssue(status, result.body);
 		return result;
 	};
 	try {
 		if (provider === 'deepgram') {
 			const config = deepgramConfig(site, env);
-			if (config && await grantDeepgramToken(send, value, config.endpoint)) return 'connected';
+			if (config && await grantDeepgramToken(send, value, config.endpoint)) return {result:'connected', issue};
 		} else if (channel === 'voice' && isRealtimeProvider(provider)) {
 			const session = await realtimeSession(send, {
 				provider, apiKey: value, baseUrl: urls[provider], model,
 				voice: REALTIME_DEFAULTS[provider].voice, instructions: 'Connection test.', tools: [], maxSeconds: 60,
 			});
-			if (session) return 'connected';
+			if (session) return {result:'connected', issue};
 		} else {
 			const result = await chatTransport(send)(urls[provider] + '/chat/completions', { Authorization: 'Bearer ' + value }, {
 				model, messages: [{ role: 'user', content: 'Reply with OK.' }],
@@ -106,14 +123,14 @@ async function probe(post: typeof postJson, site: SiteConfig, env: Env, provider
 			});
 			if (result?.status === 200) {
 				const answer = JSON.parse(result.body)?.choices?.[0]?.message?.content;
-				if (typeof answer === 'string' && answer.trim()) return 'connected';
+				if (typeof answer === 'string' && answer.trim()) return {result:'connected', issue};
 			}
 		}
 	} catch { /* Never return or log a provider's response or exception. */ }
-	if (status === 401 || status === 403) return 'denied';
-	if (status === 429 || status === 402) return 'quota';
-	if ([400,404,422].includes(status)) return 'model';
-	return 'unavailable';
+	const result = status === 401 || status === 403 ? 'denied'
+		: status === 429 || status === 402 ? 'quota'
+		: [400,404,422].includes(status) ? 'model' : 'unavailable';
+	return { result, issue };
 }
 
 export async function keyRequest(request: Request, site: SiteConfig, current: SavedSettings, exists: boolean, deps: Dependencies) {
@@ -153,8 +170,8 @@ export async function keyRequest(request: Request, site: SiteConfig, current: Sa
 				: chatProvider(site) === provider ? site.ai.api_key_env : chatKeyEnv(provider);
 			const candidate = value ?? (ref ? open(secret, site, row) : env[name]?.trim());
 			if (!candidate) return reply('invalid', 400);
-			const result = await probe(deps.post ?? postJson, site, env, provider, channel, model, candidate);
-			if (result !== 'connected' || !value) return reply(result);
+			const {result, issue} = await probe(deps.post ?? postJson, site, env, provider, channel, model, candidate);
+			if (result !== 'connected' || !value) return reply(result, 200, { issue });
 			const expires = now() + 300;
 			return reply(result, 200, { until: expires, proof: receipt(secret, site, provider, channel, model, candidate, expires) });
 		}

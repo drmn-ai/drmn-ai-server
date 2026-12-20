@@ -170,3 +170,51 @@ test('Muse key test and preview stay on Meta chat and leave voice independent',a
 	await call('POST',base+'/voice',{changes,revision:0,action:'session',mode:'draft'},headers);
 	assert.equal(history.at(-1)?.key,'Bearer test-key');
 });
+
+test('Claude probes distinguish authentication, permissions, billing and limits without leaking upstream data', async () => {
+	const model = 'claude-haiku-5-5';
+	const credential = 'synthetic-key-'.repeat(9) + 'Tail_X-Y';
+	const cases = [
+		[401, 'authentication', 'authentication_error'],
+		[403, 'permission', 'permission_error'],
+		[402, 'billing', 'billing_error'],
+		[400, 'billing', 'billing_error'],
+		[429, 'rate', 'rate_limit_error'],
+		[429, 'spend', 'rate_limit_error'],
+		[400, 'request', 'invalid_request_error'],
+		[404, 'model', 'not_found_error'],
+		[503, undefined, 'api_error'],
+	] as const;
+	let sent = 0;
+	const calls: {url:string; hdr:Record<string,string>; json:unknown}[] = [];
+	const post = async (url: string, hdr: Record<string,string>, json: unknown) => {
+		calls.push({url,hdr,json});
+		const [status, expected, type] = cases[sent++];
+		const details = {error_code:expected === 'spend' ? 'enforced_spend_limit_reached' : credential};
+		const body = status === 401 ? 'not-json ' + credential : JSON.stringify({error:{type,message:credential,details}});
+		return { status, headers:new Headers({'request-id':credential}), body };
+	};
+	const { call, db } = await testApp({env,post});
+	for (const [status, issue] of cases) {
+		const res = await call('POST',base+'/keys?site='+SITE.domain,{
+			...chat, provider:'anthropic', model, revision:0, action:'test', value:credential,
+		},headers);
+		assert.equal(res.status,200);
+		assert.equal(res.json.issue,issue);
+		if (status === 401 || status === 403) assert.equal(res.json.result,'denied');
+		assert.equal(res.json.proof,undefined);
+		assert.ok(!JSON.stringify(res.json).includes(credential));
+	}
+	assert.equal(sent,cases.length);
+	for (const {url,hdr,json} of calls) {
+		assert.equal(url, 'https://api.anthropic.com/v1/messages');
+		assert.equal(hdr['x-api-key'], credential);
+		assert.equal(hdr.Authorization, undefined);
+		assert.equal(hdr['anthropic-version'], '2026-10-21');
+		assert.deepEqual(json, {
+			model, messages: [{role:'user',content:[{type:'text',text:'Reply with OK.'}]}],
+			max_tokens:600, output_config:{effort:'low'},
+		});
+	}
+	assert.equal((await db.all('SELECT * FROM doorman_settings')).length,0);
+});
