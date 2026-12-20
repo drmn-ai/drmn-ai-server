@@ -24,6 +24,7 @@ import { CAPTURE_LEAD_TOOL, handoffReminder, submitLead, type LeadDeps } from '.
 import { readPageActions, showOnPageTool, type ShowAction } from './core/page-actions.ts';
 import { LOOKUP_ORDER_TOOL, lookupGuestOrder } from './orders.ts';
 import { DEEPGRAM_SAMPLE_RATE, deepgramProtocols, deepgramSettings, grantDeepgramToken } from './voice/deepgram.ts';
+import { voicePreview } from './voice/preview.ts';
 import { hostOf, isRealtimeProvider, realtimeSession, voiceKeyEnv } from './voice/realtime.ts';
 
 export interface AppDeps {
@@ -38,6 +39,7 @@ export interface AppDeps {
 	get?: typeof safeGet;
 	post?: typeof postJson;
 	agentFetch?: Transport;
+	sampleFetch?: typeof fetch;
 }
 
 const MAX_BODY = 262144;
@@ -230,6 +232,8 @@ export function createApp(deps: AppDeps): Hono {
 	app.post('/v1/console/records', (c) => controls.handle(c.req.raw, c.req.header('host')?.toLowerCase() ?? ''));
 	app.post('/v1/console/wordpress', (c) => controls.handle(c.req.raw, c.req.header('host')?.toLowerCase() ?? ''));
 	app.all('/v1/console', (c) => controls.handle(c.req.raw, c.req.header('host')?.toLowerCase() ?? ''));
+	app.post('/v1/console/voice', (c) => controls.handle(c.req.raw, c.req.header('host')?.toLowerCase() ?? '',
+		(config, input, keys) => voicePreview(config, input, deps, env, keys.voice)));
 	app.all('/v1/console/playground', (c) => controls.handle(c.req.raw, c.req.header('host')?.toLowerCase() ?? '',
 		(config, input, keys) => playground(config, input, deps.db, deps.cache, keys.chat ?? env[config.ai.api_key_env] ?? '', deps.post)));
 

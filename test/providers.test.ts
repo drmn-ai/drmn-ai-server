@@ -5,7 +5,8 @@ import { applyProviders, providerOptions, selection } from '../src/providers.ts'
 
 const control = 'test-controls-only-000000000000000000000';
 const env = { DOORMAN_PUBLISH: 'enabled', DOORMAN_CONTROL_HOSTS: SITE.domain, DOORMAN_CONTROL_KEY: control };
-const keys = { OPENAI_API_KEY: 'test-openai', GEMINI_API_KEY: 'test-gemini', DEEPGRAM_API_KEY: 'test-deepgram' };
+const meta = {chat_provider:'meta',model:'muse-spark-1.3'};
+const keys = { META_API_KEY:'test-meta', OPENAI_API_KEY: 'test-openai', GEMINI_API_KEY: 'test-gemini', DEEPGRAM_API_KEY: 'test-deepgram' };
 const headers = { Authorization: 'Bearer ' + control };
 const path = '/v1/console';
 const openai = { chat_provider: 'openai', model: 'gpt-5.5' };
@@ -17,12 +18,12 @@ test('missing providers are browsable, but cannot be tested or published', async
 	const { call, provider } = await testApp({ env });
 	const initial = (await call('GET', path, undefined, headers)).json;
 	const catalog = initial.providers as ReturnType<typeof providerOptions>;
-	assert.deepEqual(catalog.chat.map(o => [o.id, o.status]), [['xai','configured'], ['openai','missing'], ['gemini','missing']]);
+	assert.deepEqual(catalog.chat.map(o => [o.id, o.status]), [['xai','configured'], ['openai','missing'], ['gemini','missing'], ['meta','missing']]);
 	assert.deepEqual(catalog.voice.map(o => o.id), ['xai','openai','gemini','deepgram']);
 	assert.ok(catalog.voice[2].voices.includes('Kore'));
 	assert.ok(catalog.chat[1].models.includes(openai.model));
 	assert.doesNotMatch(JSON.stringify(initial), /test-key|api_key|base_url|key_env/i);
-	for (const changes of [openai, gemini, deepgram, { chat_provider:'custom' }, { voice_name:'Kore' }]) {
+	for (const changes of [openai, gemini, meta, deepgram, { chat_provider:'custom' }, { voice_name:'Kore' }]) {
 		const payload = { changes, revision: 0 };
 		assert.equal((await call('POST', path, payload, headers)).status, 400);
 		assert.equal((await call('POST', path + '/playground', {
@@ -48,13 +49,13 @@ test('draft, publish and restore route chat and voice independently to the right
 	for (const changes of [{ chat_provider:'openai' }, { ...openai, model: gemini.model },
 		{ ...deepgram, voice_name: 'marin' }, { voice_provider:'openai' }, { base_url:'https://example.com' },
 		{ chat_provider:'__proto__' }, { api_key_env:'SITE_KEY' }]) assert.equal((await save(changes)).status, 400);
-	for (const changes of [openai, gemini]) {
+	for (const changes of [openai, gemini, meta]) {
 		const preview = await call('POST', path + '/playground', {
 			changes, revision: 0, mode:'draft', channel:'web', scenario:'normal', messages,
 		}, headers);
 		assert.equal(preview.json.model, changes.model);
 		assert.equal(fake.calls.at(-1)?.url, changes === openai ? 'https://api.openai.com/v1/chat/completions'
-			: 'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions');
+			: changes === meta ? 'https://api.meta.ai/v1/chat/completions' : 'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions');
 		assert.equal(auth.at(-1), 'Bearer test-' + changes.chat_provider);
 	}
 	await call('POST', '/v1/chat', { messages }, origin);

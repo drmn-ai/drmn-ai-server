@@ -394,7 +394,7 @@ The console calls `GET /v1/console?site=<agent-domain>` on the first managed hos
 
 Writes require `DOORMAN_PUBLISH=enabled`. A JSON POST containing the current `revision` and a `changes` object applies validated fields to one site. A stale revision returns 409. Settings are stored separately in Postgres. Restoring a field to its deployment value removes the override. Updated settings propagate to running instances in about ten seconds. Agent discovery documents can be cached for five minutes. Disabling publishing keeps existing overrides. Removing a site from management reverts that site to its environment configuration.
 
-The Models page lists xAI, OpenAI and Google Gemini for chat and voice, plus Deepgram for voice. A custom OpenAI-compatible chat endpoint appears when defined on the site. The settings snapshot includes preset IDs and key availability. It never includes a provider secret. A configured key indicates presence only. Check your provider's account access and charges before testing.
+The Models page lists xAI, OpenAI and Google Gemini for chat and voice, plus Meta Muse for chat and personal agents and Deepgram for voice. A custom OpenAI-compatible chat endpoint appears when defined on the site. The settings snapshot includes preset IDs and key availability. It never includes a provider secret. A configured key indicates presence only. Check your provider's account access and charges before testing.
 
 #### Optional site keys in Admin
 
@@ -423,7 +423,15 @@ The default model is always included. An empty list locks that model selector to
 
 Managed sites count successful website chat responses and voice session grants in daily UTC buckets from activation. Reporting also uses current limit counters, existing agent conversation and lead totals, and the latest page index. No new visitor identifiers or transcripts are collected.
 
+### Meta Muse
+
+Choose **Models → Chat & personal agents → Meta Muse**. Select a model, add a Meta Model API key, test the connection and save it to the draft. Check the result in Playground before publishing. The preset uses Spark 1.3. Spark 1.2 and 1.1, Ember 1.1 and 1.0, and Wonder 1.0 are also available. Model access and charges depend on your [Meta account](https://dev.meta.ai/docs/models). Meta receives the instructions, relevant content, tools and conversation for these requests. Voice uses its separate provider and key.
+
+For manual installs and Wix, put `META_API_KEY` in the server environment. Set the site's `ai` fields in `DOORMAN_SITES` to `{"base_url":"https://api.meta.ai/v1","api_key_env":"META_API_KEY","model":"muse-spark-1.3"}`. Keep the key out of the configuration JSON and embed code. Existing model allowlists still apply.
+
 ### Private Playground
+
+The authenticated `POST /v1/console/voice?site=<agent-domain>` takes the same revision, mode and changes as a text preview. Set `action` to `sample` for a fixed text-to-speech greeting, `session` for a short-lived voice credential or `search` with `query` for public page matches. The browser connects directly to the voice provider. The test stops at two minutes or the site's shorter limit. Only public page search is offered. These routes do not save transcripts, create requests or increment visitor usage. Each site can start 8 calls and request 24 samples per five minutes, with daily limits of 40 and 120 respectively. Provider fees and retention rules apply.
 
 The console can POST a text preview to `/v1/console/playground?site=<agent-domain>` with the same server credential. Use the current revision, a mode of `published` (empty changes) or `draft` (a validated changes object), a channel of `web` or `agent`, and alternating user and assistant messages ending with a user message. The scenario can be `normal`, `unavailable` or, for agents, `handoff`. An optional agentName identifies a simulated personal agent.
 

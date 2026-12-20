@@ -168,6 +168,7 @@ async function guide(): Promise<void> {
 	console.log('                    Another OpenAI-compatible chat host is ai.base_url, ai.model, and');
 	console.log('                    ai.api_key_env. Deepgram voice does not use this key.');
 	console.log(`  ${cyan('OPENAI_API_KEY')}    only when voice_provider is "openai" and chat is not on OpenAI.`);
+	console.log(`  ${cyan('META_API_KEY')}      optional for Meta Muse chat at https://api.meta.ai/v1 (muse-spark-1.3).`);
 	console.log(`  ${cyan('GEMINI_API_KEY')}    only when voice_provider is "gemini" and chat is not on Gemini.`);
 	console.log('                    Voice on the same provider as chat uses the chat key.');
 	console.log(`  ${cyan('DEEPGRAM_API_KEY')}  only when voice uses Deepgram. Set voice_provider to "deepgram"`);

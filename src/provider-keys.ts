@@ -7,13 +7,14 @@ import { Limits } from './limits.ts';
 import { postJson } from './http.ts';
 import { lowEffort } from './core/brain.ts';
 import type { SiteConfig } from './sites.ts';
-import { chatProvider, deepgramConfig, providerOptions, urls, voiceKey } from './providers.ts';
+import { chatKeyEnv, chatProvider, deepgramConfig, providerOptions, urls, voiceKey } from './providers.ts';
 import { isRealtimeProvider, REALTIME_DEFAULTS, realtimeSession } from './voice/realtime.ts';
 import { grantDeepgramToken, type VoiceProvider } from './voice/deepgram.ts';
 
 type Env = Record<string, string | undefined>;
 type Fields = Record<string, string | boolean | number>;
-export type StoredKey = { id: string; provider: VoiceProvider; created: number; sealed: string };
+type Provider = VoiceProvider | 'meta';
+export type StoredKey = { id: string; provider: Provider; created: number; sealed: string };
 export type Credentials = { chat?: string; voice?: string; chatRef: string };
 export type SavedSettings = { revision: number; changes: Fields; updated: number; provider_keys: StoredKey[] };
 type Channel = 'chat' | 'voice';
@@ -28,7 +29,7 @@ function context(site: SiteConfig, key: Omit<StoredKey,'sealed'>) {
 	return Buffer.from(JSON.stringify(['doorman/provider/v1', site.id, key.provider, key.id, key.created]));
 }
 
-function seal(secret: Buffer, site: SiteConfig, provider: VoiceProvider, value: string): StoredKey {
+function seal(secret: Buffer, site: SiteConfig, provider: Provider, value: string): StoredKey {
 	const row = { id: randomBytes(12).toString('hex'), provider, created: now() };
 	const iv = randomBytes(12);
 	const enc = createCipheriv('aes-256-gcm', secret, iv);
@@ -78,7 +79,7 @@ function receipt(secret: Buffer, site: SiteConfig, provider: string, channel: Ch
 	return createHmac('sha256', signing).update(JSON.stringify([site.id, provider, channel, model, value, until])).digest('hex');
 }
 
-async function probe(post: typeof postJson, site: SiteConfig, env: Env, provider: VoiceProvider,
+async function probe(post: typeof postJson, site: SiteConfig, env: Env, provider: Provider,
 	channel: Channel, model: string, value: string) {
 	let status = 0;
 	const send: typeof postJson = async (url, headers, body) => {
@@ -90,7 +91,7 @@ async function probe(post: typeof postJson, site: SiteConfig, env: Env, provider
 		if (provider === 'deepgram') {
 			const config = deepgramConfig(site, env);
 			if (config && await grantDeepgramToken(send, value, config.endpoint)) return 'connected';
-		} else if (channel === 'voice') {
+		} else if (channel === 'voice' && provider !== 'meta') {
 			const session = await realtimeSession(send, {
 				provider, apiKey: value, baseUrl: urls[provider], model,
 				voice: REALTIME_DEFAULTS[provider].voice, instructions: 'Connection test.', tools: [], maxSeconds: 60,
@@ -99,8 +100,8 @@ async function probe(post: typeof postJson, site: SiteConfig, env: Env, provider
 		} else {
 			const result = await send(urls[provider] + '/chat/completions', { Authorization: 'Bearer ' + value }, {
 				model, messages: [{ role: 'user', content: 'Reply with OK.' }],
-				[provider === 'openai' ? 'max_completion_tokens' : 'max_tokens']: 256,
-				...(lowEffort(REALTIME_DEFAULTS[provider].host, model) ? { reasoning_effort: 'low' } : {}),
+				[provider === 'openai' ? 'max_completion_tokens' : 'max_tokens']: provider === 'meta' ? 600 : 256,
+				...(lowEffort(new URL(urls[provider]).hostname, model) ? { reasoning_effort: 'low' } : {}),
 			});
 			if (result?.status === 200) {
 				const answer = JSON.parse(result.body)?.choices?.[0]?.message?.content;
@@ -129,7 +130,8 @@ export async function keyRequest(request: Request, site: SiteConfig, current: Sa
 	const { action, provider, channel, model, ref, value, until, proof } = input;
 	if (input.revision !== current.revision) return reply('stale', 409);
 	if ((channel !== 'chat' && channel !== 'voice') || typeof provider !== 'string' ||
-		(!isRealtimeProvider(provider) && provider !== 'deepgram') || typeof ref !== 'string') return reply('invalid', 400);
+		(!isRealtimeProvider(provider) && provider !== 'deepgram' && provider !== 'meta') ||
+		(provider === 'meta' && channel !== 'chat') || (provider === 'deepgram' && channel !== 'voice') || typeof ref !== 'string') return reply('invalid', 400);
 	const catalog = providerOptions(site, env);
 	const choice = (channel === 'chat' ? catalog.chat : catalog.voice).find(p => p.id === provider);
 	const saved = current.provider_keys;
@@ -146,8 +148,8 @@ export async function keyRequest(request: Request, site: SiteConfig, current: Sa
 		if (value !== undefined && (ref || typeof value !== 'string' || !/^[!-~]{8,2048}$/.test(value))) return reply('invalid', 400);
 		if (action === 'test') {
 			if (!(await new Limits(cache, site.id).allow('provider_test', 12, 300))) return reply('limited', 429);
-			const name = provider === 'deepgram' ? 'DEEPGRAM_API_KEY' : channel === 'voice' ? voiceKey(site, provider)
-				: chatProvider(site) === provider ? site.ai.api_key_env : REALTIME_DEFAULTS[provider].key_env;
+			const name = provider === 'deepgram' ? 'DEEPGRAM_API_KEY' : channel === 'voice' && provider !== 'meta' ? voiceKey(site, provider)
+				: chatProvider(site) === provider ? site.ai.api_key_env : chatKeyEnv(provider);
 			const candidate = value ?? (ref ? open(secret, site, row) : env[name]?.trim());
 			if (!candidate) return reply('invalid', 400);
 			const result = await probe(deps.post ?? postJson, site, env, provider, channel, model, candidate);

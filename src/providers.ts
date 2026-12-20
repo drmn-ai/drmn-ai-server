@@ -11,8 +11,12 @@ type Option = {
 	id: string; models: string[]; voices: string[];
 	status: 'configured' | 'missing' | 'restricted' | 'invalid';
 };
-export const urls = { xai: 'https://api.x.ai/v1', openai: OPENAI_API, gemini: GEMINI_OPENAI_BASE.replace(/\/+$/, '') };
+export const CHAT_PROVIDERS = [...REALTIME_PROVIDERS, 'meta'] as const;
+export type ChatProvider = typeof CHAT_PROVIDERS[number];
+export const chatKeyEnv = (id: ChatProvider) => id === 'meta' ? 'META_API_KEY' : REALTIME_DEFAULTS[id].key_env;
+export const urls = { meta: 'https://api.meta.ai/v1', xai: 'https://api.x.ai/v1', openai: OPENAI_API, gemini: GEMINI_OPENAI_BASE.replace(/\/+$/, '') };
 const chatModels = {
+	meta: ['muse-spark-1.3', 'muse-spark-1.2', 'muse-spark-1.1', 'muse-ember-1.1', 'muse-ember-1.0', 'muse-wonder-1.0'],
 	xai: ['grok-4.7', 'grok-4.6', 'grok-4.3'],
 	openai: ['gpt-6.2-sol', 'gpt-6.3-astra', 'gpt-6-luna', 'gpt-5.5', 'gpt-5.4-mini'],
 	gemini: ['gemini-3.8-flash', 'gemini-3.5-flash-lite', 'gemini-4-argon'],
@@ -32,9 +36,9 @@ const voices = {
 };
 const unique = (values: string[]) => [...new Set(values)];
 
-export function chatProvider(s: SiteConfig): RealtimeProvider | 'custom' {
+export function chatProvider(s: SiteConfig): ChatProvider | 'custom' {
 	const base = s.ai.base_url.replace(/\/+$/, '');
-	return REALTIME_PROVIDERS.find(id => urls[id] === base) ?? 'custom';
+	return CHAT_PROVIDERS.find(id => urls[id] === base) ?? 'custom';
 }
 
 export function providerFields(s: SiteConfig) {
@@ -69,15 +73,17 @@ export function providerOptions(s: SiteConfig, env: Env) {
 	if (base.chat_provider === 'custom') {
 		chat.push({ id: 'custom', models: unique([s.ai.model, ...(s.ai.models ?? [])]), voices: [], status: status(s.ai.api_key_env, false) });
 	}
-	for (const id of REALTIME_PROVIDERS) {
+	for (const id of CHAT_PROVIDERS) {
 		const sameChat = id === base.chat_provider;
-		const sameVoice = id === base.voice_provider;
-		const defaults = REALTIME_DEFAULTS[id];
 		chat.push({
 			id, voices: [],
 			models: sameChat ? unique([s.ai.model, ...(s.ai.models ?? chatModels[id])]) : chatModels[id],
-			status: status(sameChat ? s.ai.api_key_env : defaults.key_env, !sameChat && s.ai.models !== undefined),
+			status: status(sameChat ? s.ai.api_key_env : chatKeyEnv(id), !sameChat && s.ai.models !== undefined),
 		});
+	}
+	for (const id of REALTIME_PROVIDERS) {
+		const sameVoice = id === base.voice_provider;
+		const defaults = REALTIME_DEFAULTS[id];
 		const models = [defaults.model, ...extraVoiceModels[id]];
 		voice.push({
 			id, models: sameVoice ? unique([s.ai.voice_model, ...(s.ai.voice_models ?? models)]) : models,
@@ -120,7 +126,7 @@ export function applyProviders(result: SiteConfig, s: SiteConfig, env: Env, chan
 		const id = value.chat_provider;
 		if (id !== 'custom' && id !== chatProvider(s)) {
 			result.ai.base_url = urls[id];
-			result.ai.api_key_env = REALTIME_DEFAULTS[id].key_env;
+			result.ai.api_key_env = chatKeyEnv(id);
 		}
 		result.ai.model = value.model;
 	}

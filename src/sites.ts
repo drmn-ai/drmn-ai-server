@@ -377,6 +377,7 @@ function siteFromInput(item: unknown, index: number, allowHttp: boolean, env: No
 		fail('invite.delay', `must be a number of seconds from 0 to ${INVITE_MAX_DELAY}`);
 	}
 	const baseUrl = str('ai.base_url', ai.base_url, EXAMPLE.ai.base_url);
+	const muse = baseUrl.replace(/\/+$/, '') === 'https://api.meta.ai/v1';
 	const insecureBase = insecureUrl(baseUrl, allowHttp);
 	if (insecureBase !== null) {
 		fail('ai.base_url', insecureBase);
@@ -434,10 +435,10 @@ function siteFromInput(item: unknown, index: number, allowHttp: boolean, env: No
 			base_url: baseUrl,
 			...(ai.models === undefined ? {} : { models: modelIds('models') }),
 			...(ai.voice_models === undefined ? {} : { voice_models: modelIds('voice_models') }),
-			model: str('ai.model', ai.model, EXAMPLE.ai.model),
+			model: str('ai.model', ai.model, muse ? 'muse-spark-1.3' : EXAMPLE.ai.model),
 			voice_model: str('ai.voice_model', ai.voice_model, spoken.model),
 			voice_name: str('ai.voice_name', ai.voice_name, spoken.voice),
-			api_key_env: str('ai.api_key_env', ai.api_key_env, EXAMPLE.ai.api_key_env),
+			api_key_env: str('ai.api_key_env', ai.api_key_env, muse ? 'META_API_KEY' : EXAMPLE.ai.api_key_env),
 			voice_key_env: keyEnv('ai.voice_key_env', ai.voice_key_env, ''),
 		},
 		limits: {

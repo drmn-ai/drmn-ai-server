@@ -89,6 +89,7 @@ export async function testApp(extra: Record<string, unknown> = {}) {
 		defer: (job) => void jobs.push(job()),
 		env: { XAI_API_KEY: 'test-key', ...(extra.env as Record<string, string | undefined> | undefined) },
 		get: fakeGet({ ...agent.documents(), ...(extra.pages as Record<string, unknown> ?? {}) }),
+		sampleFetch: extra.sampleFetch as typeof fetch | undefined,
 		post: (extra.post as typeof provider.post | undefined) ?? provider.post,
 	});
 	const base = `https://${SITE.domain}`;

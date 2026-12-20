@@ -154,3 +154,19 @@ test('no storage without explicit configuration and no unbounded probes', async 
 	for(let i=0;i<13;i++) await keys({action:'test',value});
 	assert.equal(history.length,12);
 });
+
+test('Muse key test and preview stay on Meta chat and leave voice independent',async()=>{
+	const {add,history,preview,keys,call} = await fixture();
+	const muse={provider:'meta',model:'muse-ember-1.1'};
+	assert.equal((await keys({...muse,channel:'voice',action:'test',value})).status,400);
+	const chat_key=await add(muse);
+	const changes={chat_provider:'meta',model:muse.model,chat_key};
+	assert.equal((await preview(changes)).json.model,muse.model);
+	for(const entry of history) {
+		assert.equal(entry.key,'Bearer '+value);
+		assert.equal(entry.url,'https://api.meta.ai/v1/chat/completions');
+		assert.match(JSON.stringify(entry.body),/"reasoning_effort":"low"/);
+	}
+	await call('POST',base+'/voice',{changes,revision:0,action:'session',mode:'draft'},headers);
+	assert.equal(history.at(-1)?.key,'Bearer test-key');
+});

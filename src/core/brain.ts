@@ -360,6 +360,8 @@ function savedNote(output: string): string {
 export function lowEffort(host: string, model: string): boolean {
 	const m = model.toLowerCase();
 	switch (host) {
+		case 'api.meta.ai':
+			return /^muse-(spark|wonder|ember)-/.test(m);
 		case 'api.x.ai':
 			return m.startsWith('grok-');
 		case 'api.openai.com':
