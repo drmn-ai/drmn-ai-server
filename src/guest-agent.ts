@@ -8,7 +8,7 @@ import type { Cache, Db } from './store.ts';
 import { playground } from './playground.ts';
 import { shopperPrompt, readReport, type Profile } from './shopper.ts';
 
-type Turn = { speaker: 'guest' | 'doorman' | 'report'; text: string; ms: number };
+export type Turn = { speaker: 'guest' | 'doorman' | 'report'; text: string; ms: number };
 export type GuestDeps = {
 	site: SiteConfig;
 	db: Db;
@@ -51,7 +51,7 @@ async function write(deps: GuestDeps, turns: Turn[]): Promise<string> {
 		model, messages, [host === 'api.openai.com' ? 'max_completion_tokens' : 'max_tokens']: review ? 2000 : 800,
 		...(review && ['api.x.ai', 'api.openai.com'].includes(host) ? { response_format: { type: 'json_object' } } : {}),
 		...(lowEffort(host, model) ? { reasoning_effort: 'low' } : {}),
-	}, 30000);
+	}, review ? 60000 : 30000);
 	if (result?.status !== 200) throw Error('guest');
 	const choice = JSON.parse(result.body)?.choices?.[0];
 	const text = typeof choice?.message?.content === 'string' ? choice.message.content.trim() : '';
@@ -70,21 +70,22 @@ async function previewReply(deps: GuestDeps, turns: Turn[]) {
 	return result.answer as string;
 }
 
-export async function runGuest(deps: GuestDeps) {
+export async function runGuest(deps: GuestDeps, retry?: { turns: Turn[]; receipt?: string }) {
 	const { site, revision, cache, send, update, allow } = deps;
-	const start = Date.now();
-	const turns: Turn[] = [];
+	const turns = retry?.turns ?? [];
+	const first = turns.length;
+	const start = Date.now() - (turns.at(-1)?.ms ?? 0);
 	try {
-		const ask = deps.audit && !deps.audit.signed ? null : await openBridge(site, revision, cache, send);
+		const ask = retry || (deps.audit && !deps.audit.signed) ? null : await openBridge(site, revision, cache, send);
 		let report: ReturnType<typeof readReport> | undefined;
-		let receipt = '';
-		for (let i = 0; i < 5; i++) {
+		let receipt = retry?.receipt ?? '';
+		for (let i = first; i < 5; i++) {
 			const speaker = i === 4 ? 'report' : i % 2 === 0 ? 'guest' : 'doorman';
 			// A cancellation wins even if the previous provider request was already in flight.
-			if (!await update({ turns, next: speaker })) return;
+			if (!await update({ turns, next: speaker, ...(deps.audit && receipt ? { receipt } : {}) })) return;
 			// The isolated preview enforces the same quota itself.
 			const preview = speaker === 'doorman' && !ask;
-			if (i > 0 && !preview && !await allow()) throw Error('limited');
+			if (i > first && !preview && !await allow()) throw Error('limited');
 			let text: string;
 			if (preview) {
 				text = await previewReply(deps, turns);
@@ -104,6 +105,7 @@ export async function runGuest(deps: GuestDeps) {
 		await update({ turns, state: 'answered', next: null, ...(receipt ? { receipt } : {}), report, ms: Date.now() - start });
 	} catch (error) {
 		const reason = error instanceof Error && ['guest','report','limited','session','answer','discovery'].includes(error.message) ? error.message : 'network';
-		await update({ state: 'failed', turns, next: null, reason });
+		await update({ state: 'failed', turns, next: null,
+			reason: deps.audit && turns.length === 4 && reason !== 'limited' ? 'report' : reason });
 	}
 }

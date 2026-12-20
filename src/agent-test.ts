@@ -2,7 +2,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { randomBytes } from 'node:crypto';
 import { askAgent, type Transport } from './agent-bridge.ts';
 import { isProfile } from './shopper.ts';
-import { runGuest } from './guest-agent.ts';
+import { runGuest, type Turn, type GuestDeps } from './guest-agent.ts';
 import type { postJson } from './http.ts';
 import { isTestMessage } from './core/conversations.ts';
 import { sha256, type Json } from './core/jose.ts';
@@ -13,7 +13,11 @@ import { now, type Db, type Cache } from './store.ts';
 const valid = (id: unknown): id is string => typeof id === 'string' && /^[\w-]{32}$/.test(id);
 const runKey = (site: SiteConfig, id: string) => 'agent-test:' + site.domain + ':' + sha256(id);
 const headers = { 'Cache-Control': 'private, no-store', 'X-Robots-Tag': 'noindex, nofollow', 'Referrer-Policy': 'no-referrer' };
-type Run = { via?: string; started?: number; next?: string; turns?: unknown[]; state: 'waiting' | 'asking' | 'answered' | 'failed' | 'cancelled'; revision: number; expires: number };
+type Run = {
+	via?: string; started?: number; reviewStarted?: number; next?: string; turns?: Turn[];
+	audit?: GuestDeps['audit']; goal?: string; receipt?: string;
+	state: 'waiting' | 'asking' | 'answered' | 'failed' | 'cancelled'; revision: number; expires: number;
+};
 
 export function agentTests(db: Db, cache: Cache, send: Transport, defer: (work: () => Promise<void>) => void,
 	env: Record<string, string | undefined>, post?: typeof postJson) {
@@ -28,6 +32,8 @@ export function agentTests(db: Db, cache: Cache, send: Transport, defer: (work: 
 	async function manage(site: SiteConfig, data: Json) {
 		const { action, id, revision } = data;
 		const reply = (body: Json, status = 200) => Response.json({ domain: site.domain, ...body }, { status, headers });
+		const limits = new Limits(cache, site.id);
+		const allow = async () => await limits.allow('playground', 20, 300) && await limits.allow('playground_daily', 300, 86400);
 		const shopper = action === 'shopper';
 		if ((data.mode !== 'published' && !(shopper && data.mode === 'draft')) || typeof revision !== 'number') return reply({}, 400);
 		if (action === 'start' || action === 'guest' || action === 'invite' || shopper) {
@@ -49,8 +55,6 @@ export function agentTests(db: Db, cache: Cache, send: Transport, defer: (work: 
 			// The owner UI supplies a random reference. An existing reference can never be overwritten.
 			const ref = action === 'invite' ? id : randomBytes(24).toString('base64url');
 			if (!valid(ref)) return reply({}, 400);
-			const limits = new Limits(cache, site.id);
-			const allow = async () => await limits.allow('playground', 20, 300) && await limits.allow('playground_daily', 300, 86400);
 			if (!await allow()) return reply({}, 429);
 			const key = runKey(site, ref);
 			const run = { expires: now() + 900, revision, ...(guest ?
@@ -64,7 +68,7 @@ export function agentTests(db: Db, cache: Cache, send: Transport, defer: (work: 
 			}
 			return reply({ ...run, id: ref });
 		}
-		if (!valid(id) || !['status','cancel','relay'].includes(String(action))) return reply({}, 400);
+		if (!valid(id) || !['status','cancel','relay','review'].includes(String(action))) return reply({}, 400);
 		if (action === 'relay') {
 			if (!site.agents) return reply({}, 409);
 			const question = publicQuestion(data.question);
@@ -75,6 +79,27 @@ export function agentTests(db: Db, cache: Cache, send: Transport, defer: (work: 
 		const key = runKey(site, id);
 		if (action === 'cancel') await transition(key, 'waiting', revision, { state: 'cancelled' });
 		let run = await cache.get<Run>(key);
+		if (action === 'review' && run?.revision === revision && run.state === 'failed') {
+			// Resume only the last step. The console has checked the model against the current
+			// allowlist. Neither a new goal nor a client-supplied transcript can replace evidence.
+			const { audit, turns, goal, receipt } = run;
+			if (!audit || !goal || turns?.length !== 4 || audit.shopperModel !== data.shopperModel ||
+				(audit.signed && !receipt)) return reply({}, 400);
+			const apiKey = env[site.ai.api_key_env];
+			if (!apiKey) return reply({}, 503);
+			if (!await transition(key, 'failed', revision, {
+				state: 'asking', next: 'report', reason: null, reviewStarted: now(),
+			})) return reply({}, 409);
+			defer(async () => {
+				const update = (patch: Json) => transition(key, 'asking', revision, patch);
+				if (!await allow()) {
+					await update({ state:'failed', reason:'limited', next:null });
+					return;
+				}
+				await runGuest({ site, revision, goal, cache, send, apiKey, post, allow, db, audit, update }, { turns, receipt });
+			});
+			run = await cache.get<Run>(key);
+		}
 		// One bounded read waits for a change across instances. No provider calls or database
 		// connections are held while sleeping. Stop, failure and expiry return immediately.
 		const deadline = Date.now() + 9500;
@@ -83,7 +108,7 @@ export function agentTests(db: Db, cache: Cache, send: Transport, defer: (work: 
 			await sleep(run.state === 'waiting' ? 1900 : 950);
 			run = await cache.get<Run>(key);
 		}
-		if (run?.state === 'asking' && run.via === 'guest' && (action === 'cancel' || (run.started ?? 0) + 240 < now())) {
+		if (run?.state === 'asking' && run.via === 'guest' && (action === 'cancel' || (run.reviewStarted ?? run.started ?? 0) + 240 < now())) {
 			await transition(key, 'asking', revision, { state: action === 'cancel' ? 'cancelled' : 'failed', next: null, reason: 'network' });
 			run = await cache.get<Run>(key);
 		}

@@ -289,3 +289,37 @@ test('shopper rejects unknown visitors, providers and live edits, preserving evi
 	assert.equal(done.turns.length,4);
 	assert.equal(done.report,undefined);
 });
+
+test('a report-only retry uses stored evidence once, even after concurrent clicks, without replaying the conversation', async () => {
+	const item = {status:'partial',reply:2,finding:'Trial',suggestion:'Clarify length'};
+	const review = JSON.stringify({summary:'I need more.',answer:item,confidence:item,nextStep:item});
+	const responses = ['Can I try?', 'Yes', 'How long?', 'Seven days', 'bad report', review];
+	const calls: string[] = [];
+	const { manage, jobs, urls, other } = await fixture(undefined, async (...args) => {
+		calls.push(JSON.stringify(args[2]));
+		return fakeProvider(responses[calls.length-1]).post(...args);
+	});
+	const shopperModel = 'grok-4.7';
+	const {id} = await (await manage('shopper',undefined,SITE.domain,{goal:'Find a trial',profile:'comparing',shopperModel})).json();
+	await Promise.all(jobs);
+	const after = async () => (await manage('status',id)).json();
+	const failed = await after();
+	assert.equal(failed.state,'failed');
+	assert.equal(failed.reason,'report');
+	assert.ok(failed.receipt);
+	const visits = urls.length;
+	assert.equal((await manage('review',id,SITE.domain,{shopperModel:'grok-4.3'})).status,400);
+	assert.equal((await (await manage('review',id,other.domain,{shopperModel})).json()).state,'expired');
+	const retry = () => manage('review',id,SITE.domain,{shopperModel,goal:'Replaced',turns:[]});
+	await Promise.all([retry(),retry()]);
+	await Promise.all(jobs);
+	await retry();
+	const result = await after();
+	assert.equal(result.state,'answered');
+	assert.equal(result.receipt,failed.receipt);
+	assert.equal(result.report.summary,'I need more.');
+	assert.equal(urls.length,visits);
+	assert.equal(calls.length,6);
+	assert.equal(calls[4],calls[5]);
+	assert.deepEqual(result.turns.slice(0,4),failed.turns);
+});
