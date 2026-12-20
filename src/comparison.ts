@@ -202,7 +202,11 @@ export async function comparison(
 						if (!(await save())) return;
 						if (!(await allow())) throw Error('limited');
 						// Omit model identity, timing and cost from the review.
-						row.report = readReport(await write({ ...reviewer, post: review.post }, turns, passages), passages);
+						row.report = readReport(
+							await write({ ...reviewer, post: review.post }, turns, passages, true),
+							passages,
+							[row.replies[0].text, row.replies[1].text]
+						);
 						row.score = row.report.findings.reduce(
 							(sum, f) => sum + (f.status === 'clear' ? 2 : f.status === 'partial' ? 1 : 0),
 							0

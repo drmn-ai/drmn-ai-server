@@ -49,8 +49,17 @@ async function fixture(fail = false) {
 		if (url === CLAUDE_BASE + '/messages') return fail ? null : native('Claude reply');
 		let content = 'Grok reply';
 		if (body.model === 'grok-4.3') {
-			const n = JSON.parse(body.messages[1].content).transcript.length;
+			const { transcript, passages } = JSON.parse(body.messages[1].content);
+			const n = transcript.length;
 			content = n === 4 ? review : n === 0 ? 'What is free?' : 'What are my costs?';
+			if (n === 4 && passages?.length) {
+				const report = JSON.parse(review);
+				for (const topic of ['answer', 'confidence', 'nextStep']) {
+					report[topic].source = 1;
+					report[topic].quote = transcript[1].text;
+				}
+				content = JSON.stringify(report);
+			}
 		}
 		return response({
 			choices: [{ message: { content } }],
@@ -102,6 +111,26 @@ test('one shared mission, isolated conversations, blind reviews and usage includ
 		assert.doesNotMatch(JSON.stringify(body), /Draft site prompt|claude-haiku|grok-4.7/);
 	assert.doesNotMatch(JSON.stringify(json), /test-key|claude-only|Draft site prompt/);
 	assert.deepEqual((await call('GET', '/v1/console', undefined, auth)).json, before.json);
+});
+test('both reviewers see identical site passages and must quote their own model’s actual reply', async () => {
+	const { run, jobs, seen, db } = await fixture();
+	const link = new URL('/costs', SITE.website).href;
+	await db.run('INSERT INTO pages (site,url,title,body,fetched_at) VALUES (?,?,?,?,?)', [
+		SITE.id, link, 'Costs', 'The service is free. Hosting and other costs vary with usage. Check your plan for details.', 1,
+	]);
+	const res = await run(start);
+	await Promise.all(jobs);
+	const { json } = await run({ id: res.json.id, action: 'status' });
+	const reviews = seen.filter(e => e.body.model === 'grok-4.3')
+		.map(e => JSON.parse(e.body.messages[1].content)).filter(e => e.transcript.length === 4);
+	assert.equal(reviews.length, 2);
+	assert.deepEqual(reviews[0].passages, reviews[1].passages);
+	assert.notEqual(reviews[0].transcript[1].text, reviews[1].transcript[1].text);
+	for (const row of json.rows as any[]) {
+		assert.equal(row.stage, 'done');
+		assert.equal(row.report.findings[0].source.url, link);
+		assert.equal(row.score, 3);
+	}
 });
 test('comparison rejects duplicates, unconfigured keys, stale settings and untrusted models before spending', async () => {
 	const { call, run, seen } = await fixture();
