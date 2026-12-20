@@ -1,6 +1,7 @@
 import { setTimeout as sleep } from 'node:timers/promises';
 import { randomBytes } from 'node:crypto';
 import { askAgent, type Transport } from './agent-bridge.ts';
+import type { Credentials } from './provider-keys.ts';
 import { chatProvider } from './providers.ts';
 import { isProfile } from './shopper.ts';
 import { runGuest, type Turn, type GuestDeps } from './guest-agent.ts';
@@ -30,7 +31,8 @@ export function agentTests(db: Db, cache: Cache, send: Transport, defer: (work: 
 		) === 1;
 	}
 
-	async function manage(site: SiteConfig, data: Json) {
+	async function manage(site: SiteConfig, data: Json, keys: Credentials) {
+		const apiKey = keys.chat ?? env[site.ai.api_key_env];
 		const { action, id, revision } = data;
 		const reply = (body: Json, status = 200) => Response.json({ domain: site.domain, ...body }, { status, headers });
 		const limits = new Limits(cache, site.id);
@@ -44,12 +46,11 @@ export function agentTests(db: Db, cache: Cache, send: Transport, defer: (work: 
 			if (channel === 'web' ? !site.chat : !site.agents) return reply({}, 409);
 			const guest = action === 'guest' || shopper;
 			const audit = profile ? {
-				profile, channel, mode: data.mode, provider: chatProvider(site), model: site.ai.model,
+				profile, channel, mode: data.mode, provider: chatProvider(site), keyRef: keys.chatRef, model: site.ai.model,
 				shopperModel: typeof data.shopperModel === 'string' ? data.shopperModel : site.ai.model,
 				signed: channel === 'agent' && data.mode === 'published',
 			} : undefined;
 			const goal = publicQuestion(data.goal);
-			const apiKey = env[site.ai.api_key_env];
 			if (guest && !apiKey) return reply({}, 503);
 			if (guest && !goal) return reply({}, 400);
 			// A share sheet must open in the original click, before an asynchronous request can finish.
@@ -85,9 +86,8 @@ export function agentTests(db: Db, cache: Cache, send: Transport, defer: (work: 
 			// allowlist. Neither a new goal nor a client-supplied transcript can replace evidence.
 			const { audit, turns, goal, receipt } = run;
 			if (!audit || !goal || turns?.length !== 4 || audit.shopperModel !== data.shopperModel ||
-				audit.mode !== data.mode || audit.provider !== chatProvider(site) || audit.model !== site.ai.model ||
+				audit.mode !== data.mode || audit.provider !== chatProvider(site) || (audit.keyRef ?? '') !== keys.chatRef || audit.model !== site.ai.model ||
 				(audit.signed && !receipt)) return reply({}, 400);
-			const apiKey = env[site.ai.api_key_env];
 			if (!apiKey) return reply({}, 503);
 			if (!await transition(key, 'failed', revision, {
 				state: 'asking', next: 'report', reason: null, reviewStarted: now(),

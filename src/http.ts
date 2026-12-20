@@ -161,6 +161,7 @@ export async function postJson(url: string, headers: Record<string, string>, jso
 	try {
 		const response = await fetch(url, {
 			method: 'POST',
+			redirect: 'error',
 			headers: { 'Content-Type': 'application/json', ...headers },
 			body: JSON.stringify(json),
 			signal: AbortSignal.timeout(timeoutMs),

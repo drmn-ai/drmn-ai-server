@@ -4,15 +4,17 @@
  * approved model IDs and bounded usage settings may be changed. The separate records route requires write access.
  */
 import { applyProviders, providerFields, providerKeys, selection } from './providers.ts';
+import { availableKeys, credentials, keyRequest, type Credentials, type SavedSettings } from './provider-keys.ts';
+import type { postJson } from './http.ts';
 import { records } from './records.ts';
 import { wordpress } from './wordpress.ts';
 import { timingSafeEqual } from 'node:crypto';
-import { now, type Db } from './store.ts';
+import { now, type Db, type Cache } from './store.ts';
 import { WIDGET_POSITIONS, type SiteConfig } from './sites.ts';
 
 type Env = Record<string, string | undefined>;
 type Fields = Record<string, string | number | boolean>;
-type Revision = { revision: number; changes: Fields; updated: number };
+type Revision = SavedSettings & { exists: boolean };
 
 const lengths: Record<string, number> = {
 	assistant_name: 80,
@@ -29,7 +31,7 @@ const lengths: Record<string, number> = {
 
 function defaults(s: SiteConfig, env: Env): Fields {
 	return {
-		...providerFields(s),
+		...providerFields(s), chat_key: '', voice_key: '',
 		assistant_name: s.assistant_name,
 		instructions: s.instructions,
 		about: s.about,
@@ -147,7 +149,7 @@ async function usage(db: Db, site: string) {
 	return { today, rows, pages: pages[0].pages, fetched: pages[0].fetched, replies, voice };
 }
 
-export function createConsole(db: Db, sites: SiteConfig[], env: Env) {
+export function createConsole(db: Db, sites: SiteConfig[], env: Env, counter: Cache, post?: typeof postJson) {
 	const key = env.DOORMAN_CONTROL_KEY?.trim() ?? '';
 	const hosts = (env.DOORMAN_CONTROL_HOSTS ?? '').split(',').map((h) => h.trim());
 	const managed = new Set(sites.filter((s) => key.length >= 32 && hosts.includes(s.domain)).map((s) => s.id));
@@ -155,15 +157,16 @@ export function createConsole(db: Db, sites: SiteConfig[], env: Env) {
 	async function read(s: SiteConfig, fresh = false): Promise<Revision> {
 		const cached = cache.get(s.id);
 		if (!fresh && cached && cached.expires > Date.now()) return cached.row;
-		const rows = await db.all('SELECT revision,changes,updated FROM doorman_settings WHERE site=?', [s.id]);
-		const row = rows.length ? (rows[0] as Revision) : { revision: 0, changes: {}, updated: 0 };
+		const rows = await db.all('SELECT revision,changes,updated,provider_keys FROM doorman_settings WHERE site=?', [s.id]);
+		const row: Revision = rows.length ? { ...(rows[0] as SavedSettings), exists:true }
+			: { revision:0, changes:{}, updated:0, provider_keys:[], exists:false };
 		cache.set(s.id, { expires: Date.now() + 10000, row });
 		return row;
 	}
 	async function handle(
 		request: Request,
 		host: string,
-		preview?: (config: SiteConfig, input: Record<string, unknown>) => Promise<Response>,
+		preview?: (config: SiteConfig, input: Record<string, unknown>, keys: Credentials) => Promise<Response>,
 	): Promise<Response> {
 		const target = new URL(request.url).searchParams.get('site') ?? host;
 		const site = sites.find((s) => s.domain === target);
@@ -175,26 +178,32 @@ export function createConsole(db: Db, sites: SiteConfig[], env: Env) {
 		if (new URL(request.url).pathname === '/v1/console/records')
 			return env.DOORMAN_PUBLISH === 'enabled' ? records(request, db, site) : reply(403, { error: 'Read only' });
 		if (new URL(request.url).pathname === '/v1/console/wordpress') return wordpress(request, db);
+		const current = await read(site, true);
+		if (new URL(request.url).pathname === '/v1/console/keys') {
+			const response = await keyRequest(request, site, current, current.exists, {db, env, cache: counter, post});
+			cache.delete(site.id);
+			return response;
+		}
 		const base = defaults(site, env);
-		const modelInfo = (effective: SiteConfig) => {
+		const modelInfo = (effective: SiteConfig, changes: Fields) => {
 			const { options, chat, voice } = selection(site, env, providerFields(effective));
 			return {
 				model: effective.ai.model, voiceProvider: effective.voice_provider,
-				providers: options, models: { model: chat!.models, voice_model: voice!.models },
+				providers: availableKeys(options, current.provider_keys, env),
+				settings: { ...defaults(effective, env), chat_key:changes.chat_key || '', voice_key:changes.voice_key || '' },
+				models: { model: chat!.models, voice_model: voice!.models },
 			};
 		};
-		const current = await read(site, true);
 		if (!preview && request.method === 'GET') {
 			const effective = apply(site, base, current.changes, env);
 			return reply(200, {
 				domain: site.domain,
 				name: site.name,
 				website: site.website,
-				...modelInfo(effective),
+				...modelInfo(effective, current.changes),
 				orderLookup: Boolean(site.orders.url),
 				revision: current.revision,
 				updated: current.updated,
-				settings: defaults(effective, env),
 				defaults: base,
 				usage: await usage(db, site.id),
 			});
@@ -224,9 +233,15 @@ export function createConsole(db: Db, sites: SiteConfig[], env: Env) {
 		const picked = selection(site, env, changes);
 		const invalid = picked.invalidChat || picked.invalidVoice;
 		if (invalid) return reply(400, { error: 'Invalid provider selection', field: invalid });
-		for (const [provider, keys] of [[picked.chat, ['chat_provider', 'model']], [picked.voice, ['voice_provider', 'voice_model', 'voice_name']]] as const) {
-			if (provider?.status !== 'configured' && keys.some(k => Object.hasOwn(edits, k)))
-				return reply(400, { error: 'Provider unavailable', field: keys[0] });
+		const effective = apply(site, base, changes, env);
+		const resolved = credentials(effective, env, current.provider_keys, changes);
+		for (const [channel, provider, keys] of [
+			['chat', picked.chat, ['chat_provider', 'model', 'chat_key']],
+			['voice', picked.voice, ['voice_provider', 'voice_model', 'voice_name', 'voice_key']],
+		] as const) {
+			if (resolved[channel] === '' || (resolved[channel] === undefined && provider?.status !== 'configured' &&
+				keys.some(k => Object.hasOwn(edits, k))))
+				return reply(400, { error: 'Provider unavailable', field: channel + '_key' });
 		}
 		// Only the separate preview route supplies this callback. No settings write or live cache update.
 		if (preview) {
@@ -234,29 +249,29 @@ export function createConsole(db: Db, sites: SiteConfig[], env: Env) {
 				return reply(400, { error: 'Invalid preview mode' });
 			if ('shopperModel' in data && !picked.chat?.models.includes(data.shopperModel))
 				return reply(400, { error: 'Invalid shopper model' });
-			return preview(apply(site, base, changes, env), data);
+			return preview(effective, data, resolved);
 		}
 		if ('mode' in data || 'messages' in data) return reply(400, { error: 'Unexpected preview data' });
 		const updated = now();
 		const count =
-			current.revision === 0
+			!current.exists
 				? await db.run(
 						'INSERT INTO doorman_settings (site,revision,changes,updated) VALUES (?,1,(?::text)::jsonb,?) ON CONFLICT (site) DO NOTHING',
 						[site.id, JSON.stringify(changes), updated],
 					)
 				: await db.run(
-						'UPDATE doorman_settings SET revision=revision+1,changes=(?::text)::jsonb,updated=? WHERE site=? AND revision=?',
-						[JSON.stringify(changes), updated, site.id, current.revision],
+						'UPDATE doorman_settings SET revision=revision+1,changes=(?::text)::jsonb,updated=? WHERE site=? AND revision=? AND provider_keys=(?::text)::jsonb',
+						[JSON.stringify(changes), updated, site.id, current.revision, JSON.stringify(current.provider_keys)],
 					);
 		if (count !== 1) return conflict();
 		cache.delete(site.id);
-		const effective = apply(site, base, changes, env);
-		return reply(200, { revision: current.revision + 1, updated, ...modelInfo(effective), settings: defaults(effective, env) });
+		return reply(200, { revision: current.revision + 1, updated, ...modelInfo(effective, changes) });
 	}
 	async function config(s: SiteConfig) {
 		if (!managed.has(s.id)) return { revision: 0, config: s };
 		const row = await read(s);
-		return { revision: row.revision, config: row.revision ? apply(s, defaults(s, env), row.changes, env) : s };
+		const config = row.revision ? apply(s, defaults(s, env), row.changes, env) : s;
+		return { revision: row.revision, config, keys: credentials(config, env, row.provider_keys, row.changes) };
 	}
 	async function record(site: string, kind: 'chat' | 'voice') {
 		await db.run(

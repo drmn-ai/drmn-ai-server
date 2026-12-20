@@ -11,7 +11,7 @@ type Option = {
 	id: string; models: string[]; voices: string[];
 	status: 'configured' | 'missing' | 'restricted' | 'invalid';
 };
-const urls = { xai: 'https://api.x.ai/v1', openai: OPENAI_API, gemini: GEMINI_OPENAI_BASE.replace(/\/+$/, '') };
+export const urls = { xai: 'https://api.x.ai/v1', openai: OPENAI_API, gemini: GEMINI_OPENAI_BASE.replace(/\/+$/, '') };
 const chatModels = {
 	xai: ['grok-4.7', 'grok-4.6', 'grok-4.3'],
 	openai: ['gpt-6.2-sol', 'gpt-6.3-astra', 'gpt-6-luna', 'gpt-5.5', 'gpt-5.4-mini'],
@@ -49,11 +49,11 @@ export function providerFields(s: SiteConfig) {
 
 // Always resolve both keys from the original deployment, never from a browser edit.
 // A chat switch must not change the voice key, and vice versa.
-function voiceKey(s: SiteConfig, id: RealtimeProvider) {
+export function voiceKey(s: SiteConfig, id: RealtimeProvider) {
 	return voiceKeyEnv(id, s.ai.base_url, s.ai.api_key_env, s.voice_provider === id ? s.ai.voice_key_env : '');
 }
 
-function deepgramConfig(s: SiteConfig, env: Env) {
+export function deepgramConfig(s: SiteConfig, env: Env) {
 	if (s.voice_provider === 'deepgram') return s.deepgram;
 	try {
 		return readDeepgramConfig(undefined, env, () => { throw new Error('Invalid Deepgram settings'); });
@@ -96,7 +96,7 @@ export function providerOptions(s: SiteConfig, env: Env) {
 	return { chat, voice };
 }
 
-export const providerKeys = ['chat_provider', 'model', 'voice_provider', 'voice_model', 'voice_name'];
+export const providerKeys = ['chat_provider', 'model', 'voice_provider', 'voice_model', 'voice_name', 'chat_key', 'voice_key'];
 
 export function selection(s: SiteConfig, env: Env, changes: Fields) {
 	const options = providerOptions(s, env);

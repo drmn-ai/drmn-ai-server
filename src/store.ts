@@ -29,6 +29,13 @@ export const SCHEMA = [
 	`CREATE INDEX IF NOT EXISTS doorman_wp_links_member ON doorman_wp_links (member)`,
 	`CREATE TABLE IF NOT EXISTS doorman_settings (
 		site text PRIMARY KEY, revision integer NOT NULL, changes jsonb NOT NULL, updated bigint NOT NULL)`,
+	// Keep sealed keys separate from public settings. Only take the DDL lock on the first migration.
+	`DO $$ BEGIN
+		IF NOT EXISTS (SELECT FROM pg_attribute WHERE attrelid='doorman_settings'::regclass
+			AND attname='provider_keys' AND NOT attisdropped) THEN
+			ALTER TABLE doorman_settings ADD COLUMN IF NOT EXISTS provider_keys jsonb NOT NULL DEFAULT '[]';
+		END IF;
+	END $$`,
 	`CREATE TABLE IF NOT EXISTS doorman_daily (
 		site text NOT NULL, day integer NOT NULL, kind text NOT NULL, total integer NOT NULL,
 		PRIMARY KEY (site, day, kind))`,
