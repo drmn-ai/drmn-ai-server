@@ -306,7 +306,7 @@ export async function sitemapUrls(website: string, get: typeof safeGet = safeGet
 }
 
 /** Reads the site's pages into the database. Pages that are gone from the sitemap are dropped. */
-export async function crawl(db: Db, site: string, website: string, get: typeof safeGet = safeGet, rules: KnowledgeRules = NO_RULES): Promise<{ pages: number; failed: string[] }> {
+export async function crawl(db: Db, site: string, website: string, get: typeof safeGet = safeGet, rules: KnowledgeRules = NO_RULES, prune = true): Promise<{ pages: number; failed: string[] }> {
 	const skip = skipPaths(rules.skip_pages);
 	const urls = (await sitemapUrls(website, get)).filter((url) => !skip.has(pagePath(url)));
 	const failed: string[] = [];
@@ -334,7 +334,7 @@ export async function crawl(db: Db, site: string, website: string, get: typeof s
 		}
 	};
 	await Promise.all([worker(), worker(), worker(), worker()]);
-	if (kept.length) {
+	if (prune && kept.length) {
 		const known = await db.all('SELECT url FROM pages WHERE site = ?', [site]);
 		for (const row of known) {
 			if (!kept.includes(String(row.url)) && !failed.includes(String(row.url))) {

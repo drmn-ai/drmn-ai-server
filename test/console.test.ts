@@ -107,3 +107,16 @@ test('deployment allowlists replace built-in options, including when locked to t
 		assert.equal((await call('POST',path,{ revision:0, changes },headers)).status,400);
 	assert.equal((await call('POST',path,{ revision:0, changes:{ model:'internal-alt' } },headers)).status,200);
 });
+
+test('only an owner can refresh the configured public site, without deleting old pages or applying drafts', async () => {
+	const { call, db } = await testApp({ env, pages: { [SITE.website]: '<html><h1>Updated visitor data</h1></html>' } });
+	const headers = {Authorization:'Bearer ' + key};
+	const path = '/v1/console/refresh';
+	const data = {mode:'published',revision:0,changes:{}};
+	assert.equal((await call('POST',path,data)).status,404);
+	assert.equal((await call('POST',path,{ ...data,mode:'draft' },headers)).status,400);
+	assert.equal((await call('POST',path,{ ...data,changes:{chat:false} },headers)).status,400);
+	assert.equal((await call('POST',path,data,headers)).status,200);
+	assert.equal((await call('POST',path,data,headers)).status,429);
+	assert.equal((await db.all('SELECT * FROM doorman_settings')).length,0);
+});

@@ -1,0 +1,33 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { testApp, SITE } from './helpers.ts';
+
+test('WordPress account confirmation, minimal profile library, isolated account deletion and revocation', async () => {
+	const secret = 'integration-key-'.repeat(3);
+	const { call,db,provider } = await testApp({env:{ DOORMAN_CONTROL_KEY:secret, DOORMAN_CONTROL_HOSTS:SITE.domain }});
+	const path = '/v1/console/wordpress';
+	const send = (body:object) => call('POST',path,body,{Authorization:'Bearer '+secret});
+	const link = 'a'.repeat(64);
+	const member = '5421';
+	assert.equal((await call('POST',path,{ action:'approve', link,member })).status,404);
+	assert.equal((await send({action:'approve',member,link,goal:'private'})).status,400);
+	assert.equal((await send({action:'approve',member,link})).status,200);
+	assert.equal((await send({action:'approve',member:'33',link})).status,409);
+	assert.deepEqual((await send({action:'profiles',link})).json, {connected:false});
+	assert.deepEqual((await send({action:'check',link})).json,{connected:true});
+	const library = (await send({action:'profiles',link})).json;
+	assert.deepEqual(Object.keys(library).sort(),['connected','profiles']);
+	assert.deepEqual(Object.keys(library.profiles as object).sort(),['budget','comparing','returning','skeptic']);
+	assert.deepEqual((await send({action:'list', member})).json,{count:1});
+	await send({action:'delete', member:'33'});
+	assert.equal((await send({action:'profiles',link})).json.connected,true);
+	await send({action:'disconnect',link});
+	assert.equal((await send({action:'profiles',link})).json.connected,false);
+	await send({action:'approve',member,link});
+	await db.run('UPDATE doorman_wp_links SET created=0');
+	assert.equal((await send({action:'check',link})).json.connected,false);
+	await send({action:'delete',member});
+	assert.equal((await db.all('SELECT * FROM doorman_wp_links')).length,0);
+	assert.equal(provider.calls.length,0);
+	assert.equal((await db.all('SELECT * FROM doorman_settings')).length,0);
+});

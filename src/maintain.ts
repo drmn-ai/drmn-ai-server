@@ -21,6 +21,7 @@ export async function maintain(db: Db, sites: SiteConfig[], get: typeof safeGet 
 	// Tidying writes only closing messages, so it needs no brain.
 	const conversations = new Conversations(db, { reply: async () => '' }, (job) => void job());
 	await purgeAgentTests(db);
+	await db.run("DELETE FROM doorman_wp_links WHERE confirmed=false AND created < extract(epoch from now()) - 600");
 	await conversations.tidy(86400, 90 * 86400);
 	await new DbCache(db).sweep();
 	return report;

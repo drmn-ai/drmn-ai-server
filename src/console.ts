@@ -1,8 +1,10 @@
 /**
  * Optional management API for hosted sites. The private admin calls this from its
  * server, never from a widget. Only presentation, instructions, switches and
- * approved model IDs and bounded usage settings may be changed. No provider keys, URLs or contact data.
+ * approved model IDs and bounded usage settings may be changed. The separate records route requires write access.
  */
+import { records } from './records.ts';
+import { wordpress } from './wordpress.ts';
 import { timingSafeEqual } from 'node:crypto';
 import { now, type Db } from './store.ts';
 import { WIDGET_POSITIONS, type SiteConfig } from './sites.ts';
@@ -185,6 +187,9 @@ export function createConsole(db: Db, sites: SiteConfig[], env: Env) {
 		const expected = Buffer.from('Bearer ' + key);
 		if (!site || !managed.has(site.id) || supplied.length !== expected.length || !timingSafeEqual(supplied, expected))
 			return reply(404, { error: 'Not found' });
+		if (new URL(request.url).pathname === '/v1/console/records')
+			return env.DOORMAN_PUBLISH === 'enabled' ? records(request, db, site) : reply(403, { error: 'Read only' });
+		if (new URL(request.url).pathname === '/v1/console/wordpress') return wordpress(request, db);
 		const base = defaults(site, env);
 		const current = await read(site, true);
 		if (!preview && request.method === 'GET') {

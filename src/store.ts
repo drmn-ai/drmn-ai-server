@@ -24,6 +24,9 @@ export interface Cache {
 }
 
 export const SCHEMA = [
+	`CREATE TABLE IF NOT EXISTS doorman_wp_links (
+		link text PRIMARY KEY, member text NOT NULL, created bigint NOT NULL, confirmed boolean NOT NULL DEFAULT false)`,
+	`CREATE INDEX IF NOT EXISTS doorman_wp_links_member ON doorman_wp_links (member)`,
 	`CREATE TABLE IF NOT EXISTS doorman_settings (
 		site text PRIMARY KEY, revision integer NOT NULL, changes jsonb NOT NULL, updated bigint NOT NULL)`,
 	`CREATE TABLE IF NOT EXISTS doorman_daily (
