@@ -34,6 +34,7 @@ test('show_on_page only shows targets from the page, once each', async () => {
 	assert.equal(tool.name, 'show_on_page');
 	assert.deepEqual((tool.parameters as { properties: { target: { enum: string[] } } }).properties.target.enum, ['/docs/wix', '#early']);
 	assert.match(tool.description, /\/docs\/wix: Install on Wix/);
+	assert.match(tool.description, /menu to another website/);
 	assert.equal(JSON.parse(await tool.call({ target: 'https://evil.example/' })).ok, false);
 	assert.equal(JSON.parse(await tool.call(null)).ok, false);
 	assert.equal(JSON.parse(await tool.call({ target: '/docs/wix' })).ok, true);
