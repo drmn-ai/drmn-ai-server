@@ -102,7 +102,9 @@ export class ChatBrain implements Brain {
 		};
 		let savedMessage = '';
 		for (let round = 0; round < 4; round++) {
-			const withTools = round < 3 ? toolFields : {};
+			// Claude refuses a history with tool calls once the tools are gone, so there they stay, switched off.
+			const lastRound = this.host() === 'api.anthropic.com' && tools.length ? { ...toolFields, tool_choice: 'none' } : {};
+			const withTools = round < 3 ? toolFields : lastRound;
 			const turn = await this.complete(apiMessages, withTools, limits, cache);
 			if (turn.kind === 'text') {
 				return turn.cut && turn.body !== '' ? `${turn.body} …` : turn.body;
@@ -113,7 +115,12 @@ export class ChatBrain implements Brain {
 				}
 				throw new Error(`The AI provider returned ${turn.status}.`);
 			}
-			apiMessages.push({ role: 'assistant', content: turn.content === '' ? null : turn.content, tool_calls: turn.calls });
+			apiMessages.push({
+				role: 'assistant',
+				content: turn.content === '' ? null : turn.content,
+				tool_calls: turn.calls.map((c) => ({ id: c.id, type: 'function', function: { name: c.name, arguments: c.arguments } })),
+				...(turn.anthropic ? { anthropic_content: turn.anthropic } : {}),
+			});
 			for (const call of turn.calls) {
 				const output = await runTool(tools, call);
 				const noted = savedNote(output);
@@ -139,16 +146,18 @@ export class ChatBrain implements Brain {
 		if (response === null || response.status !== 200) {
 			return { kind: 'failed', status: response?.status ?? 'no response' };
 		}
-		let choice: { message?: { content?: unknown; tool_calls?: unknown }; finish_reason?: string } | undefined;
+		type Choice = { message?: { content?: unknown; tool_calls?: unknown; anthropic_content?: unknown }; finish_reason?: string };
+		let choice: Choice | undefined;
 		try {
-			choice = (JSON.parse(response.body) as { choices?: { message?: { content?: unknown; tool_calls?: unknown }; finish_reason?: string }[] }).choices?.[0];
+			choice = (JSON.parse(response.body) as { choices?: Choice[] }).choices?.[0];
 		} catch {
 			return { kind: 'failed', status: response.status };
 		}
 		const calls = parseToolCalls(choice?.message?.tool_calls);
 		const text = typeof choice?.message?.content === 'string' ? choice.message.content.trim() : '';
 		if (calls.length > 0) {
-			return { kind: 'tools', content: text, calls };
+			const anthropic = choice?.message?.anthropic_content;
+			return { kind: 'tools', content: text, calls, ...(typeof anthropic === 'string' ? { anthropic } : {}) };
 		}
 		return { kind: 'text', body: text, cut: text !== '' && choice?.finish_reason === 'length' };
 	}
@@ -186,7 +195,7 @@ export class ChatBrain implements Brain {
 
 	/** True for providers known to take a system message after the conversation has started. */
 	private takesLateSystem(): boolean {
-		return ['api.x.ai', 'api.openai.com'].includes(this.host());
+		return ['api.x.ai', 'api.openai.com', 'api.anthropic.com'].includes(this.host());
 	}
 
 	private host(): string {
@@ -281,6 +290,8 @@ export interface ApiMessage {
 	content?: string | null;
 	tool_calls?: unknown;
 	tool_call_id?: string;
+	/** Claude's turn as it came back, thinking included, sent again with the tool results. */
+	anthropic_content?: string;
 }
 
 interface ToolCall {
@@ -291,7 +302,7 @@ interface ToolCall {
 
 type Completion =
 	| { kind: 'text'; body: string; cut: boolean }
-	| { kind: 'tools'; content: string; calls: ToolCall[] }
+	| { kind: 'tools'; content: string; calls: ToolCall[]; anthropic?: string }
 	| { kind: 'failed'; status: number | string };
 
 function parseToolCalls(value: unknown): ToolCall[] {

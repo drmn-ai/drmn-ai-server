@@ -236,8 +236,55 @@ test('native Claude sends system, tools and results, strips hidden blocks and do
 			],
 		}
 	);
-	assert.doesNotMatch(result!.body, /private/);
+	// The thinking is carried only for the next request; it is never part of the reply text.
+	assert.equal(JSON.parse(result!.body).choices[0].message.content, '');
 	assert.equal(JSON.parse(result!.body).choices[0].message.tool_calls[0].id, 'new');
+});
+test('native Claude keeps its own turn with the tool results, late pages, cache control and a switched-off last round', async () => {
+	const blocks = [
+		{ type: 'thinking', thinking: 'private', signature: 'sig' },
+		{ type: 'tool_use', id: 'one', name: 'find', input: {} },
+	];
+	let sent: any;
+	const post = chatTransport(async (_url, _h, raw) => {
+		sent = raw;
+		return response({ stop_reason: 'tool_use', content: blocks });
+	});
+	const call = (model: string, messages: object[], extra: object = {}) =>
+		post(CLAUDE_BASE + '/chat/completions', { Authorization: 'Bearer test' }, { model, messages, ...extra } as any);
+	const first = await call('claude-haiku-5-5', [{ role: 'user', content: 'hi' }], {
+		tools: [{ function: { name: 'find', description: '', parameters: { type: 'object' } } }],
+	});
+	const message = JSON.parse(first!.body).choices[0].message;
+	assert.deepEqual(JSON.parse(message.anthropic_content), blocks);
+
+	const history = [
+		{ role: 'assistant', content: 'stray' },
+		{ role: 'system', content: 'instructions' },
+		{ role: 'user', content: 'hi' },
+		{ role: 'system', content: 'late pages' },
+		{ role: 'assistant', content: null, tool_calls: [{ id: 'one', function: { name: 'find', arguments: 'nope' } }], anthropic_content: message.anthropic_content },
+		{ role: 'tool', tool_call_id: 'one', content: 'ok' },
+		{ role: 'assistant', content: '' },
+	];
+	const tools = [{ function: { name: 'find', description: '', parameters: { type: 'object' } } }];
+	await call('claude-haiku-5-5', history, { tools, tool_choice: 'none' });
+	assert.equal(sent.system, 'instructions');
+	assert.deepEqual(sent.cache_control, { type: 'ephemeral' });
+	assert.deepEqual(sent.tool_choice, { type: 'none' });
+	assert.deepEqual(
+		sent.messages.map((m: any) => m.role),
+		['user', 'system', 'assistant', 'user']
+	);
+	assert.equal(sent.messages[1].content, 'late pages');
+	assert.deepEqual(sent.messages[2].content, blocks);
+
+	// Turns that do not match the calls kept for them are rebuilt without the saved blocks; other models fold late system text in.
+	history[4].tool_calls![0].id = 'other';
+	await call('claude-other', history);
+	assert.equal(sent.system, 'instructions\n\nlate pages');
+	assert.equal(sent.tool_choice, undefined);
+	assert.deepEqual(sent.messages[1].content, [{ type: 'tool_use', id: 'other', name: 'find', input: {} }]);
 });
 test('incomplete usage or custom rates do not become free answers', async () => {
 	for (const [provider, usage] of [

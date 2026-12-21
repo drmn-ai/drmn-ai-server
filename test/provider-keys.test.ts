@@ -213,7 +213,7 @@ test('Claude probes distinguish authentication, permissions, billing and limits 
 		assert.equal(hdr['anthropic-version'], '2026-10-21');
 		assert.deepEqual(json, {
 			model, messages: [{role:'user',content:[{type:'text',text:'Reply with OK.'}]}],
-			max_tokens:600, output_config:{effort:'low'},
+			max_tokens:600, cache_control:{type:'ephemeral'}, output_config:{effort:'low'},
 		});
 	}
 	assert.equal((await db.all('SELECT * FROM doorman_settings')).length,0);
