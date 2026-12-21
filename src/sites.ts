@@ -8,14 +8,15 @@
  * the AI provider's key come from their own environment variables, never from DOORMAN_SITES.
  * Chat uses ai.base_url, ai.model, and ai.api_key_env (any OpenAI-compatible host: xAI by default,
  * OpenAI, or Gemini at https://generativelanguage.googleapis.com/v1beta/openai/).
- * Voice is separate: voice_provider is xai (default), openai, gemini or deepgram. The first three take
+ * Voice is separate: voice_provider is xai (default), openai, gemini, deepgram or vapi. The first three take
  * ai.voice_model and ai.voice_name, and their key from ai.voice_key_env (by default the chat key when
  * chat is on the same provider, otherwise XAI_API_KEY, OPENAI_API_KEY or GEMINI_API_KEY). The Deepgram
- * key is DEEPGRAM_API_KEY.
+ * key is DEEPGRAM_API_KEY. Vapi uses VAPI_API_KEY unless ai.voice_key_env is set.
  */
 import { LEAD_DEFAULTS, readLeadConfig, type LeadConfig } from './leads.ts';
 import { ORDER_DEFAULTS, readOrderConfig, type OrderConfig } from './orders.ts';
 import { CLAUDE_BASE, CLAUDE_MODELS } from './claude.ts';
+import { VAPI_DEFAULTS, VAPI_MODELS, VAPI_VOICES } from './voice/vapi.ts';
 import { REALTIME_DEFAULTS, isRealtimeProvider } from './voice/realtime.ts';
 import { DEEPGRAM_DEFAULTS, readDeepgramConfig, readVoiceProvider, voiceEnvActive, type DeepgramConfig, type VoiceEnv, type VoiceProvider } from './voice/deepgram.ts';
 
@@ -48,7 +49,7 @@ export interface SiteConfig {
 	skip_pages: string[];
 	chat: boolean;
 	voice: boolean;
-	/** Who speaks on a voice call: xai, openai, gemini or deepgram. Chat stays on `ai`. */
+	/** Who speaks on a voice call: xai, openai, gemini, deepgram or vapi. Chat stays on `ai`. */
 	voice_provider: VoiceProvider;
 	/** Deepgram Voice Agent settings. Used only when voice_provider is deepgram. */
 	deepgram: DeepgramConfig;
@@ -187,7 +188,7 @@ function isObject(value: unknown): value is Json {
  * Reads the sites from DOORMAN_SITES: a JSON array of site objects (one object alone also works),
  * in the shape of `SiteConfig`. Only `id`, `domain`, `website` and `name` are required. A missing
  * field takes the default below; `ai`, `limits`, `text`, `deepgram`, and `leads` may set just the fields they change.
- * `voice_provider` is `xai`, `openai`, `gemini` or `deepgram`. Chat stays on the `ai` fields either way.
+ * `voice_provider` is `xai`, `openai`, `gemini`, `deepgram` or `vapi`. Chat stays on the `ai` fields either way.
  * Unset or blank, it returns the example site. Anything that can't be used throws, naming the site
  * and the field, so a mistake shows up in the logs instead of a site quietly answering wrong.
  * `website`, `origins` and `ai.base_url` must use https://; http:// is accepted only for a local
@@ -261,7 +262,7 @@ function applyVoiceEnv(base: SiteConfig, env: NodeJS.ProcessEnv): SiteConfig {
 		throw new Error(`DOORMAN_SITES: site "${base.id}": ${field} ${why}.`);
 	};
 	const voice_provider = readVoiceProvider(undefined, env.DOORMAN_VOICE_PROVIDER, fail);
-	const spoken = isRealtimeProvider(voice_provider) ? REALTIME_DEFAULTS[voice_provider] : REALTIME_DEFAULTS.xai;
+	const spoken = voice_provider === 'vapi' ? VAPI_DEFAULTS : isRealtimeProvider(voice_provider) ? REALTIME_DEFAULTS[voice_provider] : REALTIME_DEFAULTS.xai;
 	return {
 		...base,
 		ai: { ...base.ai, voice_model: spoken.model, voice_name: spoken.voice },
@@ -395,7 +396,13 @@ function siteFromInput(item: unknown, index: number, allowHttp: boolean, env: No
 		? readDeepgramConfig(input.deepgram, env as VoiceEnv, fail)
 		: { ...DEEPGRAM_DEFAULTS };
 	// Without a voice model or voice of its own, a site gets its voice provider's defaults.
-	const spoken = isRealtimeProvider(voice_provider) ? REALTIME_DEFAULTS[voice_provider] : REALTIME_DEFAULTS.xai;
+	const spoken = voice_provider === 'vapi' ? VAPI_DEFAULTS : isRealtimeProvider(voice_provider) ? REALTIME_DEFAULTS[voice_provider] : REALTIME_DEFAULTS.xai;
+	if (voice_provider === 'vapi') {
+		if (!VAPI_MODELS.has(str('ai.voice_model', ai.voice_model, spoken.model))) fail('ai.voice_model', 'must be a supported Vapi language model');
+		if (!VAPI_VOICES.includes(str('ai.voice_name', ai.voice_name, spoken.voice))) fail('ai.voice_name', 'must be a Vapi V2 voice');
+		if (ai.voice_models !== undefined && modelIds('voice_models').some(m => !VAPI_MODELS.has(m)))
+			fail('ai.voice_models', 'must contain supported Vapi language models');
+	}
 	const keyEnv = (field: string, value: unknown, fallback: string): string => {
 		const name = str(field, value, fallback).trim();
 		return name === '' || /^[A-Z][A-Z0-9_]{0,127}$/.test(name) ? name : fail(field, 'must be an environment variable name such as OPENAI_API_KEY');

@@ -463,12 +463,14 @@ form svg { width: 18px; height: 18px; }
 					return this.endCall( true );
 				}
 				call.provider = PROVIDERS.indexOf( data.provider ) === -1 ? 'xai' : data.provider;
-				withEndCall( call.provider, data );
-				withShowOnPage( call.provider, data, this.collectActions() );
-				if ( call.recap ) {
-					withRecap( call.provider, data, call.recap );
-				} else if ( this.history.length ) {
-					withChat( call.provider, data, this.history );
+				if ( call.provider !== 'vapi' ) {
+					withEndCall( call.provider, data );
+					withShowOnPage( call.provider, data, this.collectActions() );
+					if ( call.recap ) {
+						withRecap( call.provider, data, call.recap );
+					} else if ( this.history.length ) {
+						withChat( call.provider, data, this.history );
+					}
 				}
 				call.ctx = new AudioContext( { sampleRate: data.sample_rate || RATE } );
 				if ( call.provider !== 'openai' ) {
@@ -479,7 +481,9 @@ form svg { width: 18px; height: 18px; }
 					this.dropCall( call );
 					return;
 				}
-				if ( call.provider === 'deepgram' ) {
+				if ( call.provider === 'vapi' ) {
+					this.openVapi( call, data, status );
+				} else if ( call.provider === 'deepgram' ) {
 					this.openDeepgram( call, data, status );
 				} else if ( call.provider === 'openai' ) {
 					await this.openOpenai( call, data, status );
@@ -508,6 +512,9 @@ form svg { width: 18px; height: 18px; }
 			clearInterval( call.keepAlive );
 			this.cancelHangUp( call );
 			if ( call.ws && call.ws.readyState < 2 ) {
+				if ( call.provider === 'vapi' && call.ws.readyState === 1 ) {
+					try { call.ws.send( JSON.stringify( { type: 'end-call' } ) ); } catch ( err ) {}
+				}
 				call.ws.close();
 			}
 			if ( call.pc ) {
@@ -526,6 +533,12 @@ form svg { width: 18px; height: 18px; }
 		}
 
 		sendVoiceText( call, text ) {
+			if ( call.provider === 'vapi' ) {
+				this.stopPlayback( call );
+				call.lastTyped = text;
+				call.ws.send( JSON.stringify( { type: 'add-message', message: { role: 'user', content: text }, triggerResponseEnabled: true } ) );
+				return;
+			}
 			if ( call.provider === 'deepgram' ) {
 				call.ws.send( JSON.stringify( { type: 'InjectUserMessage', content: text } ) );
 				return;
@@ -898,6 +911,57 @@ form svg { width: 18px; height: 18px; }
 			};
 			ws.onmessage = ( e ) => this.onDeepgramEvent( call, e, status, data );
 			ws.onerror = () => { status.textContent = t.error; };
+			ws.onclose = () => { if ( this.call === call ) { this.endCall(); } };
+		}
+
+		// Vapi has already configured the assistant on the server. The socket is for this call only.
+		openVapi( call, data, status ) {
+			if ( ! /^wss:\/\/(?:[a-z0-9-]+\.)+vapi\.ai\//i.test( data.url ) || data.sample_rate !== RATE ) {
+				status.textContent = t.error;
+				return this.endCall( true );
+			}
+			const ws = ( call.ws = new WebSocket( data.url ) );
+			ws.binaryType = 'arraybuffer';
+			call.startup = setTimeout( () => {
+				if ( this.call === call ) { status.textContent = t.error; this.endCall( true ); }
+			}, 20000 );
+			ws.onopen = () => {
+				if ( this.call !== call ) { this.dropCall( call ); return; }
+				clearTimeout( call.startup );
+				call.timer = setTimeout( () => { if ( this.call === call ) { this.endCall(); } }, data.max_seconds * 1000 );
+				try {
+					this.attachMic( call, ( audio ) => {
+						if ( this.call === call && ws.readyState === 1 ) { ws.send( audio ); }
+					} );
+					status.textContent = t.listening;
+					this.flushQueued( call );
+				} catch ( err ) { status.textContent = t.error; this.endCall( true ); }
+			};
+			ws.onmessage = ( e ) => {
+				if ( this.call !== call ) { return; }
+				if ( e.data instanceof ArrayBuffer ) {
+					if ( e.data.byteLength >= 2 ) { this.playPcm( call, new Int16Array( e.data, 0, e.data.byteLength >> 1 ) ); }
+					return;
+				}
+				let msg;
+				try { msg = JSON.parse( e.data ); } catch ( err ) { return; }
+				if ( ! msg ) { return; }
+				if ( msg.type === 'user-interrupted' || ( msg.type === 'speech-update' && msg.role === 'user' && msg.status === 'started' ) ) {
+					this.stopPlayback( call );
+				} else if ( msg.type === 'transcript' && msg.transcriptType === 'final' && typeof msg.transcript === 'string' && msg.transcript.trim() ) {
+					if ( msg.role === 'assistant' ) { this.add( 'bot', msg.transcript ); }
+					if ( msg.role === 'user' && call.lastTyped !== msg.transcript ) {
+						this.add( 'me', msg.transcript ).dataset.spoken = '1';
+					}
+					call.lastTyped = '';
+				} else if ( msg.type === 'hang' || ( msg.type === 'status-update' && msg.status === 'ended' ) ) {
+					this.endCall();
+				} else if ( msg.type === 'error' ) {
+					status.textContent = t.error;
+					this.endCall( true );
+				}
+			};
+			ws.onerror = () => { if ( this.call === call ) { status.textContent = t.error; this.endCall( true ); } };
 			ws.onclose = () => { if ( this.call === call ) { this.endCall(); } };
 		}
 
@@ -1303,7 +1367,7 @@ form svg { width: 18px; height: 18px; }
 				history: this.history.concat( this.callLines( this.call ) ).slice( -40 ),
 				lines: lines.slice( -KEEP_LINES ),
 				open: this.wrap.classList.contains( 'open' ),
-				call: !! this.call,
+				call: !! this.call && this.call.provider !== 'vapi',
 			};
 			try {
 				sessionStorage.setItem( KEEP_KEY, JSON.stringify( state ) );
@@ -1718,7 +1782,8 @@ form svg { width: 18px; height: 18px; }
 		 */
 		callLines( call ) {
 			const lines = [];
-			if ( ! call || ! call.startEl || call.startEl.parentNode !== this.log ) {
+			// Vapi starts fresh. Keep its visible transcript out of follow-up text requests.
+			if ( ! call || call.provider === 'vapi' || ! call.startEl || call.startEl.parentNode !== this.log ) {
 				return lines;
 			}
 			for ( let el = call.startEl.nextElementSibling; el; el = el.nextElementSibling ) {
@@ -1815,7 +1880,7 @@ form svg { width: 18px; height: 18px; }
 	}
 
 	// Voice providers the widget knows. Anything else is treated as xAI, as before.
-	const PROVIDERS = [ 'xai', 'openai', 'gemini', 'deepgram' ];
+	const PROVIDERS = [ 'xai', 'openai', 'gemini', 'deepgram', 'vapi' ];
 	// Gemini Live takes microphone audio at 16 kHz.
 	const GEMINI_RATE = 16000;
 

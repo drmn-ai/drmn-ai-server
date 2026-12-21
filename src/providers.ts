@@ -1,6 +1,7 @@
 /** Fixed server-owned destinations and presets, matching WordPress ProviderCatalog.
  * Only IDs, lists of choices and availability cross the console boundary.
  */
+import { VAPI_MODELS, VAPI_VOICES } from './voice/vapi.ts';
 import { CLAUDE_BASE, CLAUDE_MODELS } from './claude.ts';
 import type { SiteConfig } from './sites.ts';
 import { readDeepgramConfig, type VoiceProvider } from './voice/deepgram.ts';
@@ -55,7 +56,8 @@ export function providerFields(s: SiteConfig) {
 
 // Always resolve both keys from the original deployment, never from a browser edit.
 // A chat switch must not change the voice key, and vice versa.
-export function voiceKey(s: SiteConfig, id: RealtimeProvider) {
+export function voiceKey(s: SiteConfig, id: RealtimeProvider | 'vapi') {
+	if (id === 'vapi') return (s.voice_provider === id && s.ai.voice_key_env) || 'VAPI_API_KEY';
 	return voiceKeyEnv(id, s.ai.base_url, s.ai.api_key_env, s.voice_provider === id ? s.ai.voice_key_env : '');
 }
 
@@ -100,6 +102,13 @@ export function providerOptions(s: SiteConfig, env: Env) {
 		id: 'deepgram', models: unique([dg?.listen_model ?? 'nova-3', ...(same ? s.ai.voice_models ?? listen : listen)]),
 		voices: unique([dg?.voice ?? voices.deepgram[0], ...voices.deepgram]),
 		status: dg ? status('DEEPGRAM_API_KEY', !same && s.ai.voice_models !== undefined) : 'invalid',
+	});
+	const activeVapi = base.voice_provider === 'vapi';
+	const allowed = [...VAPI_MODELS.keys()].filter(m => !activeVapi || !s.ai.voice_models || m === s.ai.voice_model || s.ai.voice_models.includes(m));
+	voice.push({
+		id: 'vapi', models: activeVapi ? unique([s.ai.voice_model, ...allowed]) : allowed,
+		voices: activeVapi ? unique([s.ai.voice_name, ...VAPI_VOICES]) : VAPI_VOICES,
+		status: status(voiceKey(s, 'vapi'), !activeVapi && s.ai.voice_models !== undefined),
 	});
 	return { chat, voice };
 }

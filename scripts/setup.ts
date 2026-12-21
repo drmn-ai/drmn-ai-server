@@ -9,8 +9,8 @@
  *     pbpaste | npm run setup -- --check -  check the value on standard input
  *     --local                               accept http:// addresses, for a local run only
  *
- * Chat uses the site's ai settings (xAI by default, or any OpenAI-compatible host). Voice is
- * xAI unless voice_provider or DOORMAN_VOICE_PROVIDER is deepgram, which reads DEEPGRAM_API_KEY.
+ * Chat uses the site's ai settings. Voice defaults to xAI and can use a separate provider
+ * set with voice_provider or DOORMAN_VOICE_PROVIDER.
  */
 
 import { createInterface } from 'node:readline';
@@ -115,6 +115,7 @@ async function check(given: string | undefined): Promise<number> {
 		if (!s.voice) {
 			return [];
 		}
+		if (s.voice_provider === 'vapi') return [s.ai.voice_key_env || 'VAPI_API_KEY'];
 		if (s.voice_provider === 'deepgram') {
 			return ['DEEPGRAM_API_KEY'];
 		}
@@ -172,6 +173,7 @@ async function guide(): Promise<void> {
 	console.log(`  ${cyan('META_API_KEY')}      optional for Meta Muse chat at https://api.meta.ai/v1 (muse-spark-1.3).`);
 	console.log(`  ${cyan('GEMINI_API_KEY')}    only when voice_provider is "gemini" and chat is not on Gemini.`);
 	console.log('                    Voice on the same provider as chat uses the chat key.');
+	console.log(`  ${cyan('VAPI_API_KEY')}      private key for Vapi calls. Use voice_provider "vapi" to opt in.`);
 	console.log(`  ${cyan('DEEPGRAM_API_KEY')}  only when voice uses Deepgram. Set voice_provider to "deepgram"`);
 	console.log('                    on a site, or DOORMAN_VOICE_PROVIDER=deepgram. The key stays on the server.');
 	console.log('                    It pairs with whatever chat provider the site already uses.');
