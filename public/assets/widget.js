@@ -454,6 +454,11 @@ form svg { width: 18px; height: 18px; }
 			try {
 				const res = await fetch( cfg.rest + 'voice/session', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' } );
 				const data = await res.json();
+				if ( res.ok && data && data.provider === 'vapi' ) {
+					// The server has already created this call, so a visitor who leaves from here on still hangs it up.
+					call.provider = 'vapi';
+					call.vapiUrl = data.url;
+				}
 				if ( this.call !== call ) {
 					this.dropCall( call );
 					return;
@@ -463,6 +468,8 @@ form svg { width: 18px; height: 18px; }
 					return this.endCall( true );
 				}
 				call.provider = PROVIDERS.indexOf( data.provider ) === -1 ? 'xai' : data.provider;
+				// Until now call.provider was only a placeholder, so the call was not one to resume on another page.
+				call.resolved = true;
 				if ( call.provider !== 'vapi' ) {
 					withEndCall( call.provider, data );
 					withShowOnPage( call.provider, data, this.collectActions() );
@@ -511,7 +518,10 @@ form svg { width: 18px; height: 18px; }
 			}
 			clearInterval( call.keepAlive );
 			this.cancelHangUp( call );
-			if ( call.ws && call.ws.readyState < 2 ) {
+			if ( call.provider === 'vapi' && call.vapiUrl && ( ! call.ws || call.ws.readyState === 0 ) ) {
+				// Closing an unopened socket would leave the Vapi call running until its time limit.
+				hangUpVapi( call.vapiUrl, call.ws );
+			} else if ( call.ws && call.ws.readyState < 2 ) {
 				if ( call.provider === 'vapi' && call.ws.readyState === 1 ) {
 					try { call.ws.send( JSON.stringify( { type: 'end-call' } ) ); } catch ( err ) {}
 				}
@@ -916,7 +926,7 @@ form svg { width: 18px; height: 18px; }
 
 		// Vapi has already configured the assistant on the server. The socket is for this call only.
 		openVapi( call, data, status ) {
-			if ( ! /^wss:\/\/(?:[a-z0-9-]+\.)+vapi\.ai\//i.test( data.url ) || data.sample_rate !== RATE ) {
+			if ( ! VAPI_URL.test( data.url ) || data.sample_rate !== RATE ) {
 				status.textContent = t.error;
 				return this.endCall( true );
 			}
@@ -1367,7 +1377,8 @@ form svg { width: 18px; height: 18px; }
 				history: this.history.concat( this.callLines( this.call ) ).slice( -40 ),
 				lines: lines.slice( -KEEP_LINES ),
 				open: this.wrap.classList.contains( 'open' ),
-				call: !! this.call && this.call.provider !== 'vapi',
+				// Only a call whose provider is known can be resumed, and never a Vapi call, which starts fresh.
+				call: !! this.call && this.call.resolved === true && this.call.provider !== 'vapi',
 			};
 			try {
 				sessionStorage.setItem( KEEP_KEY, JSON.stringify( state ) );
@@ -1881,6 +1892,30 @@ form svg { width: 18px; height: 18px; }
 
 	// Voice providers the widget knows. Anything else is treated as xAI, as before.
 	const PROVIDERS = [ 'xai', 'openai', 'gemini', 'deepgram', 'vapi' ];
+	// The call-specific socket address the server returns for a Vapi call.
+	const VAPI_URL = /^wss:\/\/(?:[a-z0-9-]+\.)+vapi\.ai\//i;
+
+	/**
+	 * Ends a Vapi call the visitor left before its socket opened: waits for that socket, or opens one, only
+	 * to send end-call. No microphone or audio is attached. Gives up after 10 seconds.
+	 */
+	function hangUpVapi( url, ws ) {
+		if ( typeof url !== 'string' || ! VAPI_URL.test( url ) ) {
+			return;
+		}
+		try {
+			const sock = ws && ws.readyState === 0 ? ws : new WebSocket( url );
+			const stop = setTimeout( () => { try { sock.close(); } catch ( err ) {} }, 10000 );
+			sock.onmessage = null;
+			sock.onclose = () => clearTimeout( stop );
+			sock.onerror = () => clearTimeout( stop );
+			sock.onopen = () => {
+				clearTimeout( stop );
+				try { sock.send( JSON.stringify( { type: 'end-call' } ) ); } catch ( err ) {}
+				sock.close();
+			};
+		} catch ( err ) {}
+	}
 	// Gemini Live takes microphone audio at 16 kHz.
 	const GEMINI_RATE = 16000;
 
