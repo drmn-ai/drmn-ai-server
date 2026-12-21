@@ -639,7 +639,7 @@ form svg { width: 18px; height: 18px; }
 		sendVoiceText( call, text ) {
 			if ( call.provider === 'vapi' ) {
 				this.stopPlayback( call );
-				call.lastTyped = text;
+				call.typed.push( text.trim() );
 				call.ws.send( JSON.stringify( { type: 'add-message', message: { role: 'user', content: text }, triggerResponseEnabled: true } ) );
 				return;
 			}
@@ -1042,6 +1042,7 @@ form svg { width: 18px; height: 18px; }
 			}
 			const ws = ( call.ws = new WebSocket( data.url ) );
 			ws.binaryType = 'arraybuffer';
+			call.typed = [];
 			call.startup = setTimeout( () => {
 				if ( this.call === call ) { status.textContent = t.error; this.endCall( true ); }
 			}, 20000 );
@@ -1069,12 +1070,19 @@ form svg { width: 18px; height: 18px; }
 				if ( msg.type === 'user-interrupted' || ( msg.type === 'speech-update' && msg.role === 'user' && msg.status === 'started' ) ) {
 					this.stopPlayback( call );
 				} else if ( msg.type === 'transcript' && msg.transcriptType === 'final' && typeof msg.transcript === 'string' && msg.transcript.trim() ) {
-					if ( msg.role === 'assistant' ) { this.add( 'bot', msg.transcript ); }
-					if ( msg.role === 'user' && call.lastTyped !== msg.transcript ) {
-						this.add( 'me', msg.transcript ).dataset.spoken = '1';
+					// Typed turns were already added to the log, even if queued while connecting.
+					if ( msg.role === 'assistant' ) {
+						call.typed = [];
+						this.add( 'bot', msg.transcript );
+					} else if ( msg.role === 'user' ) {
+						if ( call.typed[ 0 ] === msg.transcript.trim() ) {
+							call.typed.shift();
+						} else {
+							this.add( 'me', msg.transcript ).dataset.spoken = '1';
+						}
 					}
-					call.lastTyped = '';
-				} else if ( msg.type === 'hang' || ( msg.type === 'status-update' && msg.status === 'ended' ) ) {
+				// As in Playground, a "hang" reports a delayed response, not a disconnect.
+				} else if ( msg.type === 'status-update' && msg.status === 'ended' ) {
 					this.endCall();
 				} else if ( msg.type === 'error' ) {
 					status.textContent = t.error;
