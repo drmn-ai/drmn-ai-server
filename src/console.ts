@@ -163,10 +163,20 @@ async function usage(db: Db, site: string) {
 	return { today, rows, pages: pages[0].pages, fetched: pages[0].fetched, replies, voice, inbox };
 }
 
+/**
+ * The ids of the sites the console manages now. Only these sites use their saved settings, so
+ * maintenance uses the same list before it acts on one.
+ */
+export function managedSites(sites: SiteConfig[], env: Env): Set<string> {
+	const key = env.DOORMAN_CONTROL_KEY?.trim() ?? '';
+	const hosts = (env.DOORMAN_CONTROL_HOSTS ?? '').split(',').map((h) => h.trim());
+	return new Set(sites.filter((s) => key.length >= 32 && hosts.includes(s.domain)).map((s) => s.id));
+}
+
 export function createConsole(db: Db, sites: SiteConfig[], env: Env, counter: Cache, post?: typeof postJson, probeFetch?: typeof fetch) {
 	const key = env.DOORMAN_CONTROL_KEY?.trim() ?? '';
 	const hosts = (env.DOORMAN_CONTROL_HOSTS ?? '').split(',').map((h) => h.trim());
-	const managed = new Set(sites.filter((s) => key.length >= 32 && hosts.includes(s.domain)).map((s) => s.id));
+	const managed = managedSites(sites, env);
 	const cache = new Map<string, { expires: number; row: Revision }>();
 	async function read(s: SiteConfig, fresh = false): Promise<Revision> {
 		const cached = cache.get(s.id);

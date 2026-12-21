@@ -18,7 +18,7 @@ Apache License 2.0. See [LICENSE](LICENSE). Copyright 2026 Arnaud Budkiewicz.
 
 - **The site** stays on its own domain. A script tag at the end of `<body>` loads the widget from the agent host. There is no `embed.js` file to copy. The server generates it.
 - **This service** answers on the agent subdomain (`agent.example.com` in the example). It reads public pages from `{website}/sitemap.xml`, answers visitors and personal agents from those pages, and serves `/.well-known/poppy.json` on the agent host. `organization.domain` on that document is the agent host.
-- **Vercel** runs it. `vercel.json` builds with `npm ci` and `npm run typecheck`, serves `public/`, and sends every path except `/assets/*` to `api/index.ts` (60s). `api/maintain.ts` is a private scheduled function with no public URL. It runs at 10:17 UTC (`17 10 * * *`): recrawl, close conversations idle for a day, delete closed ones after 90 days, and drop expired cache rows.
+- **Vercel** runs it. `vercel.json` builds with `npm ci` and `npm run typecheck`, serves `public/`, and sends every path except `/assets/*` to `api/index.ts` (60s). `api/maintain.ts` is a private scheduled function with no public URL. It runs at 10:17 UTC (`17 10 * * *`): recrawl, close conversations idle for a day, delete closed ones after 90 days, delete resolved leads past the interval a managed site published (see [Resolved-lead expiry](#resolved-lead-expiry)), and drop expired cache rows. `npm run maintain` runs the same job by hand or on another host.
 - **Postgres** holds sessions, conversations, pages, captured leads, and rate-limit counters. The driver uses `prepare: false`, so a pooled URL works. Tables are created on the first request and by `npm run migrate`. There is no migrations directory. The schema is `SCHEMA` in `src/store.ts`.
 
 Chat and voice are chosen separately. Claude uses the native [Messages API](https://platform.claude.com/docs/en/api/messages/create). Other chat providers use an OpenAI-compatible `POST {ai.base_url}/chat/completions` with the key named by `ai.api_key_env`. The example site uses xAI (`https://api.x.ai/v1`, `grok-4.7`, `reasoning_effort: low`). Any host that speaks that chat API works: set `ai.base_url`, `ai.model`, and `ai.api_key_env`. That includes OpenAI (`https://api.openai.com/v1`, for example `gpt-6.2-sol`) and Gemini through Google's OpenAI-compatible address (`https://generativelanguage.googleapis.com/v1beta/openai/`, for example `gemini-3.8-flash`). GPT-5, GPT-6, Gemini 3 and later, and Grok get `reasoning_effort: low`. Voice does not follow that host. `voice_provider` is `xai` by default (Grok Voice), `openai` (OpenAI Realtime over WebRTC), `gemini` (Gemini Live), `deepgram` for [Deepgram's Voice Agent](https://developers.deepgram.com/docs/build-a-voice-agent), or `vapi` for a Vapi web call (opt-in). See [Voice providers](#voice-providers).
@@ -157,7 +157,7 @@ Audio is 16-bit PCM at 24 kHz, which is what the widget records and plays. The a
 
 Lead capture is on unless a site sets `"leads": { "enabled": false }`, which a site with order lookup must do. Chat and every voice provider (xAI, OpenAI, Gemini, and Deepgram) share the instruction: if the site's pages don't answer, or the visitor wants pricing, a demo, a custom request, a booking, a callback, or other help a person should handle, the assistant asks for an email, then calls `capture_lead`. It does not invent an email. In chat, the server also refuses an address that never appears in the visitor's own messages.
 
-Each lead is stored for that site: email, optional name and phone, a short summary, the page URL when it is one of the site's `origins` (query and fragment dropped), the channel (`chat` or `voice`), and the time. The daily tidy does not delete leads.
+Each lead is stored for that site: email, optional name and phone, a short summary, the page URL when it is one of the site's `origins` (query and fragment dropped), the channel (`chat` or `voice`), and the time. The daily tidy does not delete leads unless the site is managed by the console and has published a resolved-lead interval, and then only resolved leads past that interval (see [Resolved-lead expiry](#resolved-lead-expiry)).
 
 Delivery is optional and best-effort. A site with no inbox and no webhook still saves the lead, and the visitor is told it was saved rather than sent.
 
@@ -265,7 +265,7 @@ npx vercel deploy --prod
 
 Redeploy after environment changes when the new process must see them.
 
-Another host works only if it runs Node.js 22.18 or newer, serves HTTPS, sets the same variables, and can run `npm run crawl` on a schedule. There is no Dockerfile. `npm run dev` is the Node server.
+Another host works only if it runs Node.js 22.18 or newer, serves HTTPS, sets the same variables, and can run `npm run maintain` once a day, for example from cron at 10:17 UTC. That job recrawls the sites, expires resolved leads, closes and deletes old conversations and sweeps the caches. `npm run crawl` only rereads pages. There is no Dockerfile. `npm run dev` is the Node server.
 
 ## Agent subdomain and DNS
 
@@ -478,7 +478,7 @@ Normal previews use the chat provider selected for that preview and may incur co
 
 ### Visitor data and site-specific controls
 
-Read the [data guide](https://drmn.ai/docs/data). A standalone installation can run without the console. The operator manages Postgres, the public page index, provider choice, logs and backups. The widget can restore recent chat from the same tab for 30 minutes. Standard website chat does not create a permanent transcript here. Your AI and voice providers process content. Leads persist until removed. Run maintenance daily to close personal agent conversations idle for one day, remove conversations closed for 90 days, expire old sessions and sweep caches. Cleanup depends on successful maintenance. It cannot recall email, webhooks, third-party records, browser data or backups.
+Read the [data guide](https://drmn.ai/docs/data). A standalone installation can run without the console. The operator manages Postgres, the public page index, provider choice, logs and backups. The widget can restore recent chat from the same tab for 30 minutes. Standard website chat does not create a permanent transcript here. Your AI and voice providers process content. Leads persist until removed, or until a managed site's published resolved-lead interval passes after they are resolved. Run maintenance daily to close personal agent conversations idle for one day, remove conversations closed for 90 days, expire old sessions and sweep caches. Cleanup depends on successful maintenance. It cannot recall email, webhooks, third-party records, browser data or backups.
 
 The ordinary console snapshot excludes visitor records. **Write-enabled console credentials also authorize individual record access.** Keep the key on trusted servers. POST JSON to `/v1/console/records?site=<agent-domain>` on the management host with the same bearer credential and `DOORMAN_PUBLISH=enabled`. Each body must include the matching `domain`, `kind` (`lead` or `conversation`) and one action.
 
@@ -488,6 +488,12 @@ The ordinary console snapshot excludes visitor records. **Write-enabled console 
 - `resolve` and `reopen` require a lead ID and its integer `version`. Reload on HTTP 409. A status update increments the version without contacting the visitor or forwarding the lead. The migration adds `resolved_at` and `inbox_version`, both zero for existing leads.
 - `export` requires a string `id` and returns one record with its site and kind. Agent exports include context and ordered events, excluding internal locks and session keys.
 - `delete` requires a string `id` and an explicit `confirm` string in the form `<agent-domain>/<kind>/<id>`. It removes only that lead or one closed, idle conversation with its events and request tracking. Separate leads, child conversations, sessions and downstream copies remain. Never log request bodies or exports. No bulk operation is exposed.
+
+#### Resolved-lead expiry
+
+Expiry is off unless the site owner publishes `resolved_days` of 30, 90, 180 or 365 for a managed site. The deployment value is always 0, so a site outside `DOORMAN_CONTROL_HOSTS`, or with no control key, never expires leads, even if an older saved setting is still stored. Turning publishing off with `DOORMAN_PUBLISH` keeps the published interval in force.
+
+Once an interval is published, the next daily maintenance run permanently deletes every resolved lead of that site whose `resolved_at` is at least that many days old. Open leads are never expired, and reopening a lead stops its clock. A lead can be resolved without ever being delivered by email or webhook, and resolving it does not forward it. After deletion its detail and export are gone from the server; only copies already sent by email or webhook, and backups, remain. Export or forward anything you need before you resolve it. Each run reports the number deleted per site, and a failure for one site does not stop the others or the rest of the cleanup.
 
 POST `/v1/console/refresh` with the target site and the standard published preview payload to refresh indexed public pages with no settings changes. Limited to once a minute per site. A manual scan preserves old pages on a partial crawl. Daily maintenance continues to reconcile the index.
 

@@ -14,6 +14,12 @@ export interface Db {
 	 */
 	run(sql: string, params?: Param[]): Promise<number>;
 	all(sql: string, params?: Param[]): Promise<Row[]>;
+	/**
+	 * Runs `fn` in one transaction that first takes a transaction-level advisory lock on `key`, so
+	 * concurrent callers run one at a time. The lock ends with the transaction, which keeps it safe
+	 * behind a transaction pooler. A Db without it runs `fn` directly.
+	 */
+	locked?<T>(key: number, fn: (db: Db) => Promise<T>): Promise<T>;
 }
 
 export interface Cache {
@@ -134,6 +140,13 @@ export class PgDb implements Db {
 		const rows = await this.sql.unsafe(placeholders(sql), params as never[]);
 		return rows as unknown as Row[];
 	}
+
+	async locked<T>(key: number, fn: (db: Db) => Promise<T>): Promise<T> {
+		return (await this.sql.begin(async (tx) => {
+			await tx.unsafe('SELECT pg_advisory_xact_lock($1)', [key]);
+			return fn(new PgDb(tx as unknown as Sql));
+		})) as T;
+	}
 }
 
 export class DbCache implements Cache {
@@ -175,10 +188,20 @@ export class DbCache implements Cache {
 	}
 }
 
+/** Fixed advisory lock key for schema changes. */
+const MIGRATE_LOCK = 0x646f6f72;
+
+/**
+ * Creates or updates the tables. Instances that start together take turns, because two sessions
+ * running the same `IF NOT EXISTS` statement at once can both pass the check and one then fails.
+ */
 export async function migrate(db: Db): Promise<void> {
-	for (const statement of SCHEMA) {
-		await db.run(statement);
-	}
+	const run = async (d: Db) => {
+		for (const statement of SCHEMA) {
+			await d.run(statement);
+		}
+	};
+	await (db.locked ? db.locked(MIGRATE_LOCK, run) : run(db));
 }
 
 export function now(): number {

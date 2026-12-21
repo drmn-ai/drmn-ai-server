@@ -123,6 +123,7 @@ test('only an owner can refresh the configured public site, without deleting old
 
 test('privacy controls default to off and daily expiry respects site, resolution time and reopening',async()=>{
 	const {maintain}=await import('../src/maintain.ts');
+	const {managedSites}=await import('../src/console.ts');
 	const {call,app,db}=await testApp({sites:[SITE,other],env});
 	const save=(changes:object,revision=0)=>call('POST','/v1/console',{changes,revision},{Authorization:'Bearer '+key});
 	for(const changes of [{resolved_days:-1},{resolved_days:1},{resolved_days:'30'},{require_ack:true},{privacy_notice:'a'.repeat(301)}])
@@ -131,7 +132,7 @@ test('privacy controls default to off and daily expiry respects site, resolution
 	const old=now-86400*31;
 	for (const [id,site,resolved] of [[1,SITE.id,old],[2,other.id,old],[3,SITE.id,now],[4,SITE.id,0],[5,SITE.id,old]] as const)
 		await db.run("INSERT INTO leads(id,site,email,summary,channel,created_at,resolved_at) VALUES (?,?,'a@example.test','visit','web',?,?)",[id,site,old,resolved]);
-	const run=()=>maintain(db,[SITE,other],async()=>null);
+	const run=(e:Record<string,string>=env)=>maintain(db,[SITE,other],managedSites([SITE,other],e),async()=>null);
 	const ids=async()=>(await db.all("SELECT id::text AS key FROM leads ORDER BY id")).map(r=>r.key);
 	await run();
 	assert.deepEqual(await ids(),['1','2','3','4','5']);
@@ -143,4 +144,29 @@ test('privacy controls default to off and daily expiry respects site, resolution
 	await db.run('UPDATE leads SET resolved_at=0 WHERE id=5');
 	await run();
 	assert.deepEqual(await ids(),['2','3','4','5']);
+	// Removing the site from management returns it to its deployment setting, where expiry is off.
+	await db.run('UPDATE leads SET resolved_at=? WHERE id=5',[old]);
+	await run({...env,DOORMAN_CONTROL_HOSTS:other.domain});
+	assert.deepEqual(await ids(),['2','3','4','5']);
+	await run({...env,DOORMAN_CONTROL_HOSTS:other.domain+','+SITE.domain});
+	assert.deepEqual(await ids(),['2','3','4']);
+});
+
+test('one site failing to expire leads does not stop the other sites or the daily cleanup',async()=>{
+	const {maintain}=await import('../src/maintain.ts');
+	const {managedSites}=await import('../src/console.ts');
+	const {db}=await testApp({sites:[SITE,other],env});
+	const now=Math.floor(Date.now()/1000);
+	await db.run("INSERT INTO doorman_settings(site,revision,changes,updated) VALUES (?,1,'{\"resolved_days\":30}'::jsonb,?)",[other.id,now]);
+	await db.run("INSERT INTO leads(site,email,summary,channel,created_at,resolved_at) VALUES (?,'a@example.test','visit','web',?,?)",[other.id,now-86400*40,now-86400*31]);
+	await db.run("INSERT INTO kv(k,v,expires) VALUES ('stale','1'::jsonb,?)",[now-10]);
+	const failing={
+		run:(sql:string,params?:(string|number|null)[])=>sql.includes('DELETE FROM leads')&&params?.[0]===SITE.id?Promise.reject(new Error('expiry failed')):db.run(sql,params),
+		all:(sql:string,params?:(string|number|null)[])=>db.all(sql,params),
+	};
+	const report=await maintain(failing,[SITE,other],managedSites([SITE,other],env),async()=>null) as Record<string,Record<string,unknown>>;
+	assert.match(String(report[SITE.id].expiry_error),/expiry failed/);
+	assert.equal(report[other.id].expired,1);
+	assert.equal((await db.all('SELECT * FROM leads')).length,0);
+	assert.equal((await db.all("SELECT * FROM kv WHERE k='stale'")).length,0);
 });
