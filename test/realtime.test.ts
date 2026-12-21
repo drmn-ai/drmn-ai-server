@@ -11,7 +11,7 @@ const OPENAI_KEY = 'sk-openai-key-stays-on-the-server';
 const GEMINI_KEY = 'gemini-key-stays-on-the-server';
 
 function voiceSite(voice_provider: SiteConfig['voice_provider'], ai: Partial<SiteConfig['ai']> = {}): SiteConfig {
-	const spoken = voice_provider === 'deepgram' ? REALTIME_DEFAULTS.xai : REALTIME_DEFAULTS[voice_provider];
+	const spoken = voice_provider === 'deepgram' || voice_provider === 'vapi' ? REALTIME_DEFAULTS.xai : REALTIME_DEFAULTS[voice_provider];
 	return {
 		...SITE,
 		voice_provider,

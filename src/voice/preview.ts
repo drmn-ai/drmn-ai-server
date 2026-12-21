@@ -8,6 +8,7 @@ import type { SiteConfig } from '../sites.ts';
 import type { Db, Cache } from '../store.ts';
 import { grantDeepgramToken, deepgramProtocols, deepgramSettings, DEEPGRAM_SAMPLE_RATE } from './deepgram.ts';
 import { geminiTools, realtimeSession } from './realtime.ts';
+import { vapiSession } from './vapi.ts';
 import { voiceSample } from './samples.ts';
 
 const search = {
@@ -29,6 +30,7 @@ export async function voicePreview(site:SiteConfig, input:Record<string,unknown>
 	const key = override ?? env[provider === 'deepgram' ? 'DEEPGRAM_API_KEY' : voiceKey(site,provider)]?.trim();
 	if (!key) return reply({outcome:'missing'});
 	if (action === 'sample') {
+		if (provider === 'vapi') return reply({outcome:'unavailable'});
 		if (!await limits.allow('voice_sample',24,300) || !await limits.allow('voice_sample_daily',120,86400)) return limited();
 		return reply(await voiceSample(provider,voice,key,deps.sampleFetch));
 	}
@@ -44,6 +46,13 @@ export async function voicePreview(site:SiteConfig, input:Record<string,unknown>
 	const post = deps.post ?? postJson;
 	// Only build the system prompt. No chat call or fallback to a chat model.
 	const brain = siteBrain({...site, leads:{...site.leads,enabled:false}},knowledge,'',post);
+	if (provider === 'vapi') {
+		const session = await vapiSession(post, {
+			apiKey:key, model, voice, greeting:site.text.greeting, maxSeconds,
+			instructions:(await brain.system({channel:'voice'})) + '\nThis is a private test.',
+		});
+		return session ? reply({outcome:'session',session}) : reply({outcome:'unavailable'});
+	}
 	const instructions = (await brain.system({channel:'voice'})) +
 		'\n\nSearch the public site with search_site when needed. This is a private test. Never collect contact details, take actions or claim a request was sent.';
 	try {

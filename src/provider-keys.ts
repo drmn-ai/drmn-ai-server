@@ -10,6 +10,7 @@ import { lowEffort } from './core/brain.ts';
 import type { SiteConfig } from './sites.ts';
 import { chatKeyEnv, chatProvider, deepgramConfig, providerOptions, urls, voiceKey } from './providers.ts';
 import { isRealtimeProvider, REALTIME_DEFAULTS, realtimeSession } from './voice/realtime.ts';
+import { vapiAccess } from './voice/vapi.ts';
 import { grantDeepgramToken, type VoiceProvider } from './voice/deepgram.ts';
 
 type Env = Record<string, string | undefined>;
@@ -19,7 +20,7 @@ export type StoredKey = { id: string; provider: Provider; created: number; seale
 export type Credentials = { chat?: string; voice?: string; chatRef: string };
 export type SavedSettings = { revision: number; changes: Fields; updated: number; provider_keys: StoredKey[] };
 type Channel = 'chat' | 'voice';
-type Dependencies = { db: Db; cache: Cache; env: Env; post?: typeof postJson };
+type Dependencies = { db: Db; cache: Cache; env: Env; post?: typeof postJson; probeFetch?: typeof fetch };
 
 function master(env: Env) {
 	const key = env.DOORMAN_KEYS_MASTER ?? '';
@@ -96,7 +97,7 @@ function claudeIssue(status: number, body: string) {
 }
 
 async function probe(post: typeof postJson, site: SiteConfig, env: Env, provider: Provider,
-	channel: Channel, model: string, value: string) {
+	channel: Channel, model: string, value: string, probeFetch?: typeof fetch) {
 	let status = 0;
 	let issue: string | undefined;
 	const send: typeof postJson = async (url, headers, body) => {
@@ -106,7 +107,10 @@ async function probe(post: typeof postJson, site: SiteConfig, env: Env, provider
 		return result;
 	};
 	try {
-		if (provider === 'deepgram') {
+		if (provider === 'vapi') {
+			status = await vapiAccess(value, probeFetch);
+			if (status === 200) return {result:'connected', issue};
+		} else if (provider === 'deepgram') {
 			const config = deepgramConfig(site, env);
 			if (config && await grantDeepgramToken(send, value, config.endpoint)) return {result:'connected', issue};
 		} else if (channel === 'voice' && isRealtimeProvider(provider)) {
@@ -148,8 +152,8 @@ export async function keyRequest(request: Request, site: SiteConfig, current: Sa
 	const { action, provider, channel, model, ref, value, until, proof } = input;
 	if (input.revision !== current.revision) return reply('stale', 409);
 	if ((channel !== 'chat' && channel !== 'voice') || typeof provider !== 'string' ||
-		(!isRealtimeProvider(provider) && provider !== 'deepgram' && provider !== 'meta' && provider !== 'anthropic') ||
-		((provider === 'meta' || provider === 'anthropic') && channel !== 'chat') || (provider === 'deepgram' && channel !== 'voice') || typeof ref !== 'string') return reply('invalid', 400);
+		(!isRealtimeProvider(provider) && provider !== 'vapi' && provider !== 'deepgram' && provider !== 'meta' && provider !== 'anthropic') ||
+		((provider === 'meta' || provider === 'anthropic') && channel !== 'chat') || ((provider === 'deepgram' || provider === 'vapi') && channel !== 'voice') || typeof ref !== 'string') return reply('invalid', 400);
 	const catalog = providerOptions(site, env);
 	const choice = (channel === 'chat' ? catalog.chat : catalog.voice).find(p => p.id === provider);
 	const saved = current.provider_keys;
@@ -166,11 +170,12 @@ export async function keyRequest(request: Request, site: SiteConfig, current: Sa
 		if (value !== undefined && (ref || typeof value !== 'string' || !/^[!-~]{8,2048}$/.test(value))) return reply('invalid', 400);
 		if (action === 'test') {
 			if (!(await new Limits(cache, site.id).allow('provider_test', 12, 300))) return reply('limited', 429);
-			const name = provider === 'deepgram' ? 'DEEPGRAM_API_KEY' : channel === 'voice' && isRealtimeProvider(provider) ? voiceKey(site, provider)
+			const name = provider === 'deepgram' ? 'DEEPGRAM_API_KEY' :
+				(provider === 'vapi' || (channel === 'voice' && isRealtimeProvider(provider))) ? voiceKey(site, provider)
 				: chatProvider(site) === provider ? site.ai.api_key_env : chatKeyEnv(provider);
 			const candidate = value ?? (ref ? open(secret, site, row) : env[name]?.trim());
 			if (!candidate) return reply('invalid', 400);
-			const {result, issue} = await probe(deps.post ?? postJson, site, env, provider, channel, model, candidate);
+			const {result, issue} = await probe(deps.post ?? postJson, site, env, provider, channel, model, candidate, deps.probeFetch);
 			if (result !== 'connected' || !value) return reply(result, 200, { issue });
 			const expires = now() + 300;
 			return reply(result, 200, { until: expires, proof: receipt(secret, site, provider, channel, model, candidate, expires) });

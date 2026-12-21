@@ -55,7 +55,7 @@ test('voice stays on xAI until a site or the deployment asks for another provide
 	assert.equal(readVoiceProvider('xai', 'deepgram', fail), 'xai');
 	assert.equal(readVoiceProvider('OpenAI', undefined, fail), 'openai');
 	assert.equal(readVoiceProvider(undefined, 'gemini', fail), 'gemini');
-	assert.throws(() => readVoiceProvider('grok', undefined, fail), /voice_provider must be xai, openai, gemini or deepgram$/);
+	assert.throws(() => readVoiceProvider('grok', undefined, fail), /voice_provider must be xai, openai, gemini, deepgram or vapi$/);
 	assert.throws(() => readVoiceProvider(undefined, 'nope', fail), /DOORMAN_VOICE_PROVIDER/);
 
 	const [fromSite] = sitesFromEnv(JSON.stringify([{ ...MINIMAL, voice_provider: 'deepgram' }]), false, {});
@@ -129,7 +129,7 @@ test('Deepgram settings take a site field, then an environment variable, then th
 	assert.equal(chatOnly.voice_provider, 'xai');
 	assert.throws(
 		() => sitesFromEnv(JSON.stringify([{ ...MINIMAL, voice: false, voice_provider: 'nope' }]), false, {}),
-		/voice_provider must be xai, openai, gemini or deepgram/,
+		/voice_provider must be xai, openai, gemini, deepgram or vapi/,
 	);
 	assert.throws(
 		() => sitesFromEnv(JSON.stringify([MINIMAL]), false, { DOORMAN_VOICE_PROVIDER: 'nope' }),

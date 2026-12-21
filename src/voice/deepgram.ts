@@ -14,7 +14,7 @@
 import type { HttpResponse } from '../http.ts';
 
 /** Who speaks on a call. xAI, OpenAI and Gemini are speech-to-speech models (realtime.ts); Deepgram chains its own. */
-export const VOICE_PROVIDERS = ['xai', 'openai', 'gemini', 'deepgram'] as const;
+export const VOICE_PROVIDERS = ['xai', 'openai', 'gemini', 'deepgram', 'vapi'] as const;
 export type VoiceProvider = (typeof VOICE_PROVIDERS)[number];
 
 /** Global Voice Agent socket. Regional hosts are wss://api.{us,eu,au,in}.deepgram.com/v1/agent/converse. */
@@ -100,13 +100,13 @@ export function readVoiceProvider(configured: unknown, fromEnv: string | undefin
 
 function parseVoiceProvider(value: unknown, fail: (field: string, why: string) => never, suffix: string): VoiceProvider {
 	if (typeof value !== 'string') {
-		return fail('voice_provider', `must be xai, openai, gemini or deepgram${suffix}`);
+		return fail('voice_provider', `must be xai, openai, gemini, deepgram or vapi${suffix}`);
 	}
 	const name = value.trim().toLowerCase();
 	if ((VOICE_PROVIDERS as readonly string[]).includes(name)) {
 		return name as VoiceProvider;
 	}
-	return fail('voice_provider', `must be xai, openai, gemini or deepgram${suffix}`);
+	return fail('voice_provider', `must be xai, openai, gemini, deepgram or vapi${suffix}`);
 }
 
 /**
