@@ -100,7 +100,8 @@ header button { background: transparent; color: #fff; font-size: 22px; line-heig
 .card:hover b, .card:focus-visible b { text-decoration: underline; }
 .card:focus-visible { outline: 2px solid var(--fd); outline-offset: 2px; }
 .actions { align-self: flex-start; }
-.actions button.resume { background: var(--fd); color: #fff; border-radius: 999px; padding: 8px 14px; font-weight: 600; }
+.actions button.cart:disabled { cursor: default; opacity: .6; }
+.actions button.cart, .actions button.resume { background: var(--fd); color: #fff; border-radius: 999px; padding: 8px 14px; font-weight: 600; }
 .actions a.book { display: inline-block; background: var(--fd); color: #fff; border-radius: 999px; padding: 8px 14px; font-weight: 600; text-decoration: none; }
 .reqform { align-self: stretch; background: #fff; border: 1px solid #e5e7eb; border-radius: 14px; padding: 12px; display: flex; flex-direction: column; gap: 8px; }
 .reqform label { display: flex; flex-direction: column; gap: 3px; font-size: 13px; color: #374151; }
@@ -116,7 +117,11 @@ textarea { flex: 1; resize: none; border: 1px solid #d1d5db; border-radius: 12px
 	font: inherit; color: inherit; background: #fff; max-height: 110px; min-height: 40px; }
 form button { height: 40px; padding: 0 14px; border-radius: 12px; background: var(--fd); color: #fff; font-weight: 600; }
 form button.ghost { background: #f3f4f6; color: #111827; display: inline-flex; align-items: center; gap: 6px; }
-form button.live { background: #b91c1c; color: #fff; }
+form.in-call, form:has(.mute:not([hidden])) { flex-wrap: wrap; }
+form.in-call textarea, form:has(.mute:not([hidden])) textarea { flex-basis: 100%; min-width: 0; }
+form.in-call button, form:has(.mute:not([hidden])) button { flex: none; }
+form button[hidden] { display: none; }
+form button.live, form button.muted { background: #b91c1c; color: #fff; }
 form button:disabled { opacity: .55; cursor: default; }
 .privacy { margin: 0; padding: 10px 14px; border-top: 1px solid #dbe2eb; color: #334155; background: #f4f7fa; font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; max-height: 42%; overflow: auto; flex-shrink: 0; }
 .privacy p { margin: 0; white-space: pre-line; }
@@ -158,6 +163,7 @@ form svg { width: 18px; height: 18px; }
 		<form>
 			${ cfg.chat ? `<textarea rows="1" maxlength="2000" aria-label="${ esc( t.input ) }" placeholder="${ esc( t.input ) }"></textarea>` : '' }
 			${ cfg.voice ? `<button type="button" class="ghost talk">${ icon.mic }<span>${ esc( t.talk ) }</span></button>` : '' }
+			${ cfg.voice ? `<button type="button" class="ghost mute" aria-pressed="false" hidden>${ esc( t.mute || 'Mute' ) }</button>` : '' }
 			${ cfg.chat ? `<button type="submit">${ esc( t.send ) }</button>` : '' }
 		</form>
 	</section>
@@ -166,6 +172,8 @@ form svg { width: 18px; height: 18px; }
 </div>`;
 			this.wrap = root.querySelector( '.wrap' );
 			this.log = root.querySelector( '.log' );
+			this.form = root.querySelector( 'form' );
+			this.mute = root.querySelector( '.mute' );
 			this.input = root.querySelector( 'textarea' );
 			this.talk = root.querySelector( '.talk' );
 			this.history = [];
@@ -176,7 +184,7 @@ form svg { width: 18px; height: 18px; }
 
 			// Agreement belongs to this instance only. Do not persist it or auto-send a queued question.
 			if ( cfg.privacyNotice ) {
-				const form = root.querySelector( 'form' );
+				const form = this.form;
 				const notice = document.createElement( 'div' );
 				notice.className = 'privacy';
 				const copy = document.createElement( 'p' );
@@ -223,7 +231,7 @@ form svg { width: 18px; height: 18px; }
 			root.addEventListener( 'keydown', ( e ) => {
 				if ( e.key === 'Escape' ) { toggle( false ); launch.focus(); }
 			} );
-			root.querySelector( 'form' ).addEventListener( 'submit', ( e ) => { e.preventDefault(); this.send(); } );
+			this.form.addEventListener( 'submit', ( e ) => { e.preventDefault(); this.send(); } );
 			if ( this.input ) {
 				this.input.addEventListener( 'keydown', ( e ) => {
 					if ( e.key === 'Enter' && ! e.shiftKey && ! e.isComposing ) { e.preventDefault(); this.send(); }
@@ -236,6 +244,7 @@ form svg { width: 18px; height: 18px; }
 				} );
 			}
 			if ( this.talk ) {
+				this.mute.addEventListener( 'click', () => this.toggleMute() );
 				this.talk.addEventListener( 'click', () => ( this.call ? this.endCall() : this.startCall() ) );
 			}
 
@@ -438,6 +447,8 @@ form svg { width: 18px; height: 18px; }
 					data.actions.forEach( ( action ) => {
 						if ( action && action.type === 'show' && typeof action.target === 'string' ) {
 							this.show( action.target, offered );
+						} else if ( cfg.cart && action && action.type === 'add_to_cart' ) {
+							this.cartButton( action );
 						}
 					} );
 				}
@@ -459,12 +470,62 @@ form svg { width: 18px; height: 18px; }
 			this.log.scrollTop = this.log.scrollHeight;
 		}
 
+		cartButton( action ) {
+			const body = cartPayload( action );
+			if ( ! body || ! sameOrigin( cfg.rest, location.origin ) ) {
+				return;
+			}
+			const row = document.createElement( 'div' );
+			row.className = 'actions';
+			const button = document.createElement( 'button' );
+			button.type = 'button';
+			button.className = 'cart';
+			button.textContent = action.label || t.addToCart || 'Add to cart';
+			button.addEventListener( 'click', async () => {
+				if ( button.disabled || this.agree ) {
+					return;
+				}
+				button.disabled = true;
+				const headers = { 'Content-Type': 'application/json' };
+				if ( cfg.nonce ) {
+					headers[ 'X-WP-Nonce' ] = cfg.nonce;
+				}
+				try {
+					const response = await fetch( cfg.rest + 'cart/add', {
+						method: 'POST', headers, credentials: 'same-origin', redirect: 'error', body: JSON.stringify( body ),
+					} );
+					const result = await response.json();
+					if ( response.ok ) {
+						this.add( 'note', result.message || t.added || 'Added to your cart.' );
+						return;
+					}
+					// Offer the shop's own fallback only if WooCommerce did not process this request.
+					if ( result.code === 'cart_unavailable' && sameOrigin( result.url, location.origin ) ) {
+						const link = document.createElement( 'a' );
+						link.href = result.url;
+						link.textContent = button.textContent;
+						link.className = 'book';
+						button.replaceWith( link );
+						return;
+					}
+					this.add( 'note', result.message || t.error );
+				} catch ( err ) {
+					this.add( 'note', t.error );
+				}
+				button.disabled = false;
+			} );
+			row.appendChild( button );
+			this.log.appendChild( row );
+			this.log.scrollTop = this.log.scrollHeight;
+		}
+
 		// ------------------------------------------------------------ voice
 
 		async startCall( recap ) {
 			if ( this.agree ) { this.agree.focus(); return; }
 			const call = ( this.call = { nodes: [], playing: [], playAt: 0, provider: 'xai', pending: [], queued: [], cancelled: {} } );
 			call.recap = Array.isArray( recap ) ? recap : null;
+			setComposerCall( this.form, true );
 			this.talk.classList.add( 'live' );
 			this.talk.querySelector( 'span' ).textContent = t.stop;
 			const status = this.add( 'note', t.connecting );
@@ -483,6 +544,7 @@ form svg { width: 18px; height: 18px; }
 				this.dropCall( call );
 				return;
 			}
+			this.mute.hidden = false;
 			try {
 				const res = await fetch( cfg.rest + 'voice/session', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' } );
 				const data = await res.json();
@@ -933,10 +995,30 @@ form svg { width: 18px; height: 18px; }
 			ws.onclose = () => { if ( this.call === call ) { this.endCall(); } };
 		}
 
+		toggleMute() {
+			const call = this.call;
+			if ( ! call || ! call.stream ) {
+				return;
+			}
+			call.muted = ! call.muted;
+			// Disable the WebRTC track too. Drop buffered speech if setup is still pending.
+			call.stream.getAudioTracks().forEach( ( track ) => { track.enabled = ! call.muted; } );
+			if ( call.muted ) {
+				call.pending.length = 0;
+			}
+			this.mute.classList.toggle( 'muted', call.muted );
+			this.mute.setAttribute( 'aria-pressed', String( call.muted ) );
+			this.mute.textContent = call.muted ? ( t.unmute || 'Unmute' ) : ( t.mute || 'Mute' );
+		}
+
 		attachMic( call, onAudio ) {
 			const source = call.ctx.createMediaStreamSource( call.stream );
 			const mic = new AudioWorkletNode( call.ctx, 'doorman-ai-mic' );
-			mic.port.onmessage = ( e ) => onAudio( e.data );
+			mic.port.onmessage = ( e ) => {
+				if ( this.call === call && ! call.muted ) {
+					onAudio( e.data );
+				}
+			};
 			source.connect( mic );
 			call.nodes.push( source, mic );
 		}
@@ -1783,6 +1865,11 @@ form svg { width: 18px; height: 18px; }
 			this.cancelOpen( call );
 			this.call = null;
 			this.dropCall( call );
+			setComposerCall( this.form, false );
+			this.mute.hidden = true;
+			this.mute.classList.remove( 'muted' );
+			this.mute.setAttribute( 'aria-pressed', 'false' );
+			this.mute.textContent = t.mute || 'Mute';
 			this.talk.classList.remove( 'live' );
 			this.talk.querySelector( 'span' ).textContent = t.talk;
 			if ( ! quiet ) { this.add( 'note', t.ended ); }
@@ -1790,6 +1877,28 @@ form svg { width: 18px; height: 18px; }
 				this.returnToVisitor( undelivered );
 			}
 		}
+	}
+
+	function setComposerCall( form, active ) {
+		if ( form && form.classList ) {
+			form.classList.toggle( 'in-call', !! active );
+		}
+	}
+
+	// Only send the fields used by the shop. Never truncate malformed IDs or quantities.
+	function cartPayload( action ) {
+		if ( ! action ) {
+			return null;
+		}
+		const integer = ( value ) => typeof value === 'string' && /^\d+$/.test( value ) ? Number( value ) : value;
+		const product = integer( action.product_id );
+		const variation = integer( action.variation_id === undefined ? 0 : action.variation_id );
+		const quantity = integer( action.quantity === undefined ? 1 : action.quantity );
+		if ( ! Number.isSafeInteger( product ) || product < 1 || ! Number.isSafeInteger( variation ) || variation < 0
+			|| ! Number.isSafeInteger( quantity ) || quantity < 1 || quantity > 10 ) {
+			return null;
+		}
+		return { product_id: product, variation_id: variation, quantity: quantity };
 	}
 
 	// The chat sent to the AI: the most recent messages, cut from the start 6 at a time once there are more
