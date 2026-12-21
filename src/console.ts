@@ -163,7 +163,7 @@ async function usage(db: Db, site: string) {
 	return { today, rows, pages: pages[0].pages, fetched: pages[0].fetched, replies, voice, inbox };
 }
 
-export function createConsole(db: Db, sites: SiteConfig[], env: Env, counter: Cache, post?: typeof postJson) {
+export function createConsole(db: Db, sites: SiteConfig[], env: Env, counter: Cache, post?: typeof postJson, probeFetch?: typeof fetch) {
 	const key = env.DOORMAN_CONTROL_KEY?.trim() ?? '';
 	const hosts = (env.DOORMAN_CONTROL_HOSTS ?? '').split(',').map((h) => h.trim());
 	const managed = new Set(sites.filter((s) => key.length >= 32 && hosts.includes(s.domain)).map((s) => s.id));
@@ -194,7 +194,7 @@ export function createConsole(db: Db, sites: SiteConfig[], env: Env, counter: Ca
 		if (new URL(request.url).pathname === '/v1/console/wordpress') return wordpress(request, db);
 		const current = await read(site, true);
 		if (new URL(request.url).pathname === '/v1/console/keys') {
-			const response = await keyRequest(request, site, current, current.exists, {db, env, cache: counter, post});
+			const response = await keyRequest(request, site, current, current.exists, {db, env, cache: counter, post, probeFetch});
 			cache.delete(site.id);
 			return response;
 		}

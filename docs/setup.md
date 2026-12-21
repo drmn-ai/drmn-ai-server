@@ -8,6 +8,7 @@ You will need:
 - A Vercel account. The Hobby plan is enough.
 - An xAI API key, from [console.x.ai](https://console.x.ai), for the default chat and for xAI voice. Chat can use another OpenAI-compatible host instead: set `ai.base_url`, `ai.model`, and `ai.api_key_env` on the site, and put that host's key in the variable you name.
 - An OpenAI key ([platform.openai.com](https://platform.openai.com/api-keys)) or a Gemini key ([aistudio.google.com](https://aistudio.google.com/apikey)), only when voice uses OpenAI or Gemini and chat is on another provider.
+- A private Vapi API key only if you opt into Vapi voice. The server starts a temporary web call for each conversation. Keep the key on the server.
 - A Deepgram API key, from [deepgram.com](https://deepgram.com), only when voice uses Deepgram. Deepgram voice pairs with whatever chat provider you configured.
 - A website with a `sitemap.xml`, and access to its DNS so you can add one subdomain.
 - Access to edit the website's pages, to add one script tag.
@@ -38,7 +39,7 @@ It asks a few questions, checks each answer with the same rules the server uses 
 | Widget allowed on | The addresses of the pages that may show the widget, scheme and host only. For `acme-coffee.example` or `www.acme-coffee.example`, the suggestion covers both; for another subdomain, such as `shop.acme-coffee.example`, it suggests that host alone. List every host where the widget appears, and only hosts you run: a page on any other host gets HTTP 403. | `https://acme-coffee.example https://www.acme-coffee.example` |
 | Greeting | The first line visitors see. | `Hi! Ask me anything about Acme Coffee.` |
 | Instructions | Optional, one line: how the assistant should speak. Leave it blank for the default: short, friendly, and answering only from your pages. | `Answer warmly, in a few sentences.` |
-| Offer voice as well as chat? | Voice adds a microphone button. xAI voice uses the chat key. Deepgram voice uses `DEEPGRAM_API_KEY` (step 4) and leaves chat on `ai`. | `Y` |
+| Offer voice as well as chat? | Voice adds a microphone button. xAI voice uses the chat key. Deepgram and Vapi use separate keys (step 4) and leave chat on `ai`. | `Y` |
 | Add another site? | One deployment can answer for several sites, each on its own agent address. | `n` |
 | Vercel project address | Optional. Your project's `*.vercel.app` address, so it answers before DNS is ready. You can come back for it once the project exists (step 2). | `acme-doorman.vercel.app` |
 
@@ -84,8 +85,9 @@ Open **Settings → Environment Variables** and add each of these for **Producti
 | `XAI_API_KEY` | Default chat key, and the key xAI voice uses. Mark it **Sensitive**. If `ai.api_key_env` names another variable, set that one for chat instead. |
 | `ANTHROPIC_API_KEY` | For Claude, set `ai.base_url` to `https://api.anthropic.com/v1`, `ai.api_key_env` to `ANTHROPIC_API_KEY` and `ai.model` to `claude-haiku-5-5`, `claude-sonnet-5-5` or `claude-opus-5-5`. Keep the actual key in the server environment or the site key manager. Voice uses a separate key. |
 | `META_API_KEY` | Optional for [Meta Muse](https://dev.meta.ai/docs/models). Set `ai.base_url` to `https://api.meta.ai/v1`, `ai.api_key_env` to `META_API_KEY` and `ai.model` to `muse-spark-1.3` or another supported Muse chat model. Voice uses a separate key. |
-| `DOORMAN_VOICE_PROVIDER` | Optional. `xai` (default), `openai`, `gemini` or `deepgram`, for sites that omit `voice_provider`. A site's own value wins. |
+| `DOORMAN_VOICE_PROVIDER` | Optional. `xai` (default), `openai`, `gemini`, `deepgram` or `vapi`, for sites that omit `voice_provider`. A site's own value wins. |
 | `OPENAI_API_KEY` / `GEMINI_API_KEY` | Only when voice is on OpenAI or Gemini while chat is on another provider. Mark it **Sensitive**. With chat on the same provider, voice uses the chat key, unless the site sets `ai.voice_key_env`: then voice always uses the variable it names. |
+| `VAPI_API_KEY` | Private key for Vapi voice. Mark it **Sensitive**. A site can name its own variable with `ai.voice_key_env`. |
 | `DEEPGRAM_API_KEY` | Deepgram voice only. Mark it **Sensitive**. Leave it out when voice stays on xAI. If a site or `DOORMAN_VOICE_PROVIDER` still selects `deepgram` and this key is missing, the microphone stays hidden and `/v1/voice/session` is turned off. It does not switch the provider back to xAI. Chat does not read it. |
 | `DATABASE_URL` | Already there if Neon set it in step 3. |
 | `DOORMAN_POSITION` | Optional. Where the widget button sits: `bottom-right` (default), `bottom-left`, `bottom-center`, `middle-right` or `middle-left`. |
@@ -96,6 +98,10 @@ Open **Settings → Environment Variables** and add each of these for **Producti
 | `DOORMAN_LEAD_WEBHOOK_SECRET` | Optional HMAC secret for that webhook. Mark it **Sensitive**. |
 
 Never set `DOORMAN_ALLOW_PRIVATE`, `DOORMAN_DOMAIN` or `DOORMAN_AI_BASE_URL` on Vercel: they're for a local run.
+
+To try Vapi privately first, set `VAPI_API_KEY` and leave `voice_provider` and `DOORMAN_VOICE_PROVIDER` as they are. If the site has the hosted console, choose Vapi in a draft and test it in **Playground → Voice**: the draft call reaches only you, and visitors keep the current provider until you publish. Without the console, test Vapi on a separate site or deployment that visitors don't use.
+
+Setting `"voice_provider": "vapi"` on a site in `DOORMAN_SITES`, or `DOORMAN_VOICE_PROVIDER=vapi`, makes Vapi live for that site's visitors as soon as the deployment runs with a working key. It is not a preview. The defaults are `gpt-4.1-mini` and `Clara`. Choose another supported model and voice with `ai.voice_model` and `ai.voice_name`. [Review the choices and data flow](../README.md#voice-providers). Calls start fresh and use the site overview without live lookup or actions. Vapi and its providers can charge for test and visitor calls.
 
 To use Deepgram for voice, set `DEEPGRAM_API_KEY` and either `DOORMAN_VOICE_PROVIDER` to `deepgram` or `"voice_provider": "deepgram"` on a site inside `DOORMAN_SITES`. Chat stays on `ai.base_url`, `ai.model`, and `ai.api_key_env` (xAI and `XAI_API_KEY` unless you change those). The Deepgram key stays on the server: the browser gets a token that lasts about 30 seconds and is only used to open the call. The call keeps going after the token expires.
 
@@ -118,9 +124,10 @@ npx vercel env add DOORMAN_SITES production    # paste the value when asked
 npx vercel env add DOORMAN_ALIASES production
 npx vercel env add VISITOR_SALT production
 npx vercel env add XAI_API_KEY production
-npx vercel env add DOORMAN_VOICE_PROVIDER production   # optional: xai, openai, gemini or deepgram
+npx vercel env add DOORMAN_VOICE_PROVIDER production   # optional: xai, openai, gemini, deepgram or vapi
 npx vercel env add OPENAI_API_KEY production           # only when voice uses OpenAI and chat doesn't
 npx vercel env add GEMINI_API_KEY production           # only when voice uses Gemini and chat doesn't
+npx vercel env add VAPI_API_KEY production             # only when voice uses Vapi
 npx vercel env add DEEPGRAM_API_KEY production         # only when voice uses Deepgram
 ```
 

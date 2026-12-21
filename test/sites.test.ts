@@ -81,7 +81,7 @@ test('a mistake throws and names the site and the field', () => {
 		[[{ ...MINIMAL, origins: ['https://www.acme.test/'] }], /origins has "https:\/\/www.acme.test\/"/],
 		[[{ ...MINIMAL, origins: 'https://www.acme.test' }], /origins must be a list/],
 		[[{ ...MINIMAL, voice: 'yes' }], /voice must be true or false/],
-		[[{ ...MINIMAL, voice_provider: 'grok' }], /voice_provider must be xai, openai, gemini or deepgram/],
+		[[{ ...MINIMAL, voice_provider: 'grok' }], /voice_provider must be xai, openai, gemini, deepgram or vapi/],
 		[[{ ...MINIMAL, voice_provider: 'openai', ai: { voice_key_env: 'my key' } }], /ai.voice_key_env must be an environment variable name/],
 		[[{ ...MINIMAL, voice_provider: 'deepgram', deepgram: 'aura' }], /deepgram must be an object/],
 		[[{ ...MINIMAL, voice_provider: 'deepgram', deepgram: { endpoint: 'https://api.eu.deepgram.com/v1/agent/converse' } }], /deepgram.endpoint must start with wss:\/\//],

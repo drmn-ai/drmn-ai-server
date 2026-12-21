@@ -6,7 +6,7 @@ import { urls } from '../providers.ts';
 const prompt = 'Hi there! Thanks for stopping by. How can I help you today?';
 const maximum = 2_000_000;
 
-function request(provider: VoiceProvider, voice: string, key: string, alternate: boolean) {
+function request(provider: Exclude<VoiceProvider, 'vapi'>, voice: string, key: string, alternate: boolean) {
 	const bearer = { Authorization: 'Bearer ' + key };
 	switch (provider) {
 		case 'xai':
@@ -62,7 +62,7 @@ async function read(response: Response) {
 	}
 }
 
-export async function voiceSample(provider: VoiceProvider, voice: string, key: string, send: typeof fetch = fetch) {
+export async function voiceSample(provider: Exclude<VoiceProvider, 'vapi'>, voice: string, key: string, send: typeof fetch = fetch) {
 	try {
 		const signal = AbortSignal.timeout(21000);
 		const post = (alternate:boolean) => {

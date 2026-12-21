@@ -25,6 +25,8 @@ import { CAPTURE_LEAD_TOOL, handoffReminder, submitLead, type LeadDeps } from '.
 import { readPageActions, showOnPageTool, type ShowAction } from './core/page-actions.ts';
 import { LOOKUP_ORDER_TOOL, lookupGuestOrder } from './orders.ts';
 import { DEEPGRAM_SAMPLE_RATE, deepgramProtocols, deepgramSettings, grantDeepgramToken } from './voice/deepgram.ts';
+import { vapiSession } from './voice/vapi.ts';
+import { voiceKey as providerVoiceKey } from './providers.ts';
 import { voicePreview } from './voice/preview.ts';
 import { hostOf, isRealtimeProvider, realtimeSession, voiceKeyEnv } from './voice/realtime.ts';
 
@@ -151,7 +153,7 @@ function audiences(config: SiteConfig): string[] {
 export function createApp(deps: AppDeps): Hono {
 	const env = deps.env ?? process.env;
 	const agents = new AgentDirectory(deps.cache, deps.get);
-	const controls = createConsole(deps.db, deps.sites, env, deps.cache, deps.post);
+	const controls = createConsole(deps.db, deps.sites, env, deps.cache, deps.post, deps.sampleFetch);
 	const built = new Map<string, { revision: number; site: Site }>();
 
 	async function site(host: string): Promise<Site | null> {
@@ -489,6 +491,7 @@ export function createApp(deps: AppDeps): Hono {
 	function voiceKey(s: Site): string {
 		if (s.voiceOverride !== undefined) return s.voiceOverride;
 		const provider = s.config.voice_provider;
+		if (provider === 'vapi') return env[providerVoiceKey(s.config, provider)]?.trim() ?? '';
 		if (!isRealtimeProvider(provider)) {
 			return '';
 		}
@@ -573,6 +576,16 @@ export function createApp(deps: AppDeps): Hono {
 			return fail(c, 429, unavailable, origin);
 		}
 		const max_seconds = 60 * Math.max(1, s.config.limits.voice_minutes);
+		if (s.config.voice_provider === 'vapi') {
+			const session = await vapiSession(deps.post ?? postJson, {
+				apiKey: voiceKey(s), model: s.config.ai.voice_model, voice: s.config.ai.voice_name,
+				maxSeconds: max_seconds, greeting: s.config.text.greeting,
+				instructions: await siteBrain({ ...s.config, leads: { ...s.config.leads, enabled: false } }, s.knowledge, '', deps.post)
+					.system({ channel: 'voice' }),
+			});
+			return session ? json(c, 200, session, { ...widgetHeaders(origin), 'Cache-Control': 'private, no-store' })
+				: fail(c, 502, unavailable, origin);
+		}
 		const instructions = await voiceInstructions(s);
 		if (s.config.voice_provider === 'deepgram') {
 			const token = await grantDeepgramToken(deps.post ?? postJson, s.voiceOverride ?? env.DEEPGRAM_API_KEY ?? '', s.config.deepgram.endpoint);
