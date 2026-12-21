@@ -265,7 +265,7 @@ npx vercel deploy --prod
 
 Redeploy after environment changes when the new process must see them.
 
-Another host works only if it runs Node.js 22.18 or newer, serves HTTPS, sets the same variables, and can run `npm run maintain` once a day, for example from cron at 10:17 UTC. That job recrawls the sites, expires resolved leads, closes and deletes old conversations and sweeps the caches. `npm run crawl` only rereads pages. There is no Dockerfile. `npm run dev` is the Node server.
+Another host works only if it runs Node.js 22.18 or newer, serves HTTPS, sets the same variables, and can run `npm run maintain` once a day, for example from cron at 10:17 UTC, with the same variables as the server, `DOORMAN_DOMAIN` included. That job recrawls the sites, expires resolved leads, closes and deletes old conversations and sweeps the caches. `npm run crawl` only rereads pages. There is no Dockerfile. `npm run dev` is the Node server.
 
 ## Agent subdomain and DNS
 

@@ -6,13 +6,15 @@
 import { connect, migrate, PgDb } from '../src/store.ts';
 import { maintain } from '../src/maintain.ts';
 import { managedSites } from '../src/console.ts';
-import { SITES } from '../src/sites.ts';
+import { SITES, withServedDomain } from '../src/sites.ts';
 
+// The same sites the Node server serves, so the managed list matches DOORMAN_CONTROL_HOSTS there.
+const sites = withServedDomain(SITES, process.env.DOORMAN_DOMAIN ?? '');
 const sql = connect();
 const db = new PgDb(sql);
 try {
 	await migrate(db);
-	console.log(JSON.stringify(await maintain(db, SITES, managedSites(SITES, process.env))));
+	console.log(JSON.stringify(await maintain(db, sites, managedSites(sites, process.env))));
 } finally {
 	await sql.end();
 }
