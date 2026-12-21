@@ -6,7 +6,7 @@
 import { applyProviders, providerFields, providerKeys, selection } from './providers.ts';
 import { availableKeys, credentials, keyRequest, type Credentials, type SavedSettings } from './provider-keys.ts';
 import type { postJson } from './http.ts';
-import { records } from './records.ts';
+import { inboxCounts, records } from './records.ts';
 import { wordpress } from './wordpress.ts';
 import { timingSafeEqual } from 'node:crypto';
 import { now, type Db, type Cache } from './store.ts';
@@ -135,7 +135,7 @@ async function usage(db: Db, site: string) {
 	const start = (today - 29) * 86400;
 	const date = new Date(today * 86400000).toISOString().slice(0, 10).replaceAll('-', '');
 	const counters = ['replies', 'voice'].map((bucket) => 'lim_' + site + '_' + bucket + '_' + date + '_' + today);
-	const [rows, pages, limits] = await Promise.all([
+	const [rows, pages, limits, inbox] = await Promise.all([
 		db.all(
 			`SELECT created_at / 86400 AS day, 'agents' AS kind, count(*)::int AS total FROM conversations WHERE site=? AND created_at>=? GROUP BY 1
     UNION ALL SELECT created_at / 86400, 'leads', count(*)::int FROM leads WHERE site=? AND created_at>=? GROUP BY 1
@@ -144,9 +144,10 @@ async function usage(db: Db, site: string) {
 		),
 		db.all('SELECT count(*)::int AS pages, max(fetched_at) AS fetched FROM pages WHERE site=?', [site]),
 		db.all('SELECT k,v FROM kv WHERE k IN (?,?) AND expires>?', [...counters, now()]),
+		inboxCounts(db, site),
 	]);
 	const [replies, voice] = counters.map((k) => Number(limits.find((r) => r.k === k)?.v ?? 0));
-	return { today, rows, pages: pages[0].pages, fetched: pages[0].fetched, replies, voice };
+	return { today, rows, pages: pages[0].pages, fetched: pages[0].fetched, replies, voice, inbox };
 }
 
 export function createConsole(db: Db, sites: SiteConfig[], env: Env, counter: Cache, post?: typeof postJson) {

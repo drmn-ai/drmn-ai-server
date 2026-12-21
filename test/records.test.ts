@@ -58,3 +58,45 @@ test('conversation export omits owner keys, deletion requires closure and clears
 	assert.equal((await remove()).json.deleted,id);
 	for (const table of ['conversations','events','requests']) assert.equal((await db.all('SELECT * FROM '+table)).length,0);
 });
+
+test('the owner inbox keeps delivery separate from resolution, including old leads, conflicts and other sites', async () => {
+	const { call, db } = await testApp({ env: { ...env, DOORMAN_PUBLISH: 'enabled' } });
+	const send = (body: object) => call('POST', path, { kind: 'lead', domain, ...body }, headers);
+	const list = (view: string) => send({ action: 'inbox', view });
+	const counts = async () => ((await call('GET', '/v1/console', undefined, headers)).json.usage as {inbox: object}).inbox;
+	await db.run(`INSERT INTO leads (id,site,email,summary,channel,created_at,delivered)
+		SELECT n, CASE WHEN n=1 THEN 'other' ELSE ? END,'visitor@example.com','private request','voice',100,n%2 FROM generate_series(1,18) n`, [SITE.id]);
+	assert.deepEqual(await counts(), { open: 17, unsent: 9, resolved: 0 });
+	const first = await list('open');
+	assert.equal(first.json.more, true);
+	assert.doesNotMatch(JSON.stringify(first.json), /visitor@|private request/);
+	assert.deepEqual(first.json.counts, await counts());
+	const rest = await send({ action: 'inbox', view: 'open', cursor: { at: 100, id: '4' } });
+	assert.deepEqual((rest.json.items as {id:string}[]).map(i => i.id), ['3', '2']);
+	assert.equal((await list('any')).status, 400);
+	assert.equal((await send({ action:'inbox', view:'open', kind:'conversation' })).status, 400);
+	assert.equal((await send({action:'detail',id:'1'})).status,404);
+	const detail = (await send({action:'detail',id:'18'})).json.record;
+	assert.deepEqual(detail, { id:'18', name:'', phone:'', email:'visitor@example.com', summary:'private request', page_url:'', version:0 });
+	const resolve = { action: 'resolve', id: '18', version: 0 };
+	assert.equal((await send({ ...resolve, id:'1' })).status, 409);
+	assert.equal((await send({ ...resolve, version:'0' })).status, 400);
+	assert.equal((await send({ ...resolve, domain:'other' })).status, 400);
+	assert.equal((await send({ ...resolve, action:'reopen' })).status, 409);
+	assert.equal((await send(resolve)).status, 200);
+	assert.equal((await send(resolve)).status, 409);
+	assert.deepEqual(await counts(), { open: 16, unsent: 8, resolved: 1 });
+	const resolved = (await list('resolved')).json.items as {id:string;version:number;resolvedAt:number;delivered:boolean}[];
+	assert.equal(resolved.length, 1);
+	assert.equal(resolved[0].id, '18');
+	assert.equal(resolved[0].version, 1);
+	assert.equal(resolved[0].delivered, false);
+	assert.ok(resolved[0].resolvedAt > 0);
+	assert.equal(((await list('unsent')).json.items as unknown[]).length, 8);
+	assert.equal((await send({ ...resolve, action:'reopen', version:1 })).status, 200);
+	assert.equal((await send(resolve)).status, 409);
+	assert.deepEqual(await counts(), { open: 17, unsent: 9, resolved: 0 });
+	assert.match(JSON.stringify((await send({action:'export',id:'18'})).json),/private request/);
+	assert.equal((await send({action:'delete',id:'18',confirm:domain+'/lead/18'})).status,200);
+	assert.deepEqual(await counts(), { open: 16, unsent: 8, resolved: 0 });
+});

@@ -466,6 +466,9 @@ Read the [data guide](https://drmn.ai/docs/data). A standalone installation can 
 The ordinary console snapshot excludes visitor records. **Write-enabled console credentials also authorize individual record access.** Keep the key on trusted servers. POST JSON to `/v1/console/records?site=<agent-domain>` on the management host with the same bearer credential and `DOORMAN_PUBLISH=enabled`. Each body must include the matching `domain`, `kind` (`lead` or `conversation`) and one action.
 
 - `list` returns up to 15 masked lead entries or conversation IDs and status. Send the last item's `{at,id}` as `cursor` for the next page. Optional lead filter `email` matches exactly, ignoring case.
+- `inbox` requires `kind` set to `lead` and a `view` of `open`, `unsent` or `resolved`. It uses the same masked pagination as `list`. The `unsent` view is the subset of open leads with no confirmed delivery. The ordinary snapshot includes only counts in `usage.inbox`.
+- `detail` with `kind` set to `lead` and a string `id` returns one lead’s contact information, summary, page and version.
+- `resolve` and `reopen` require a lead ID and its integer `version`. Reload on HTTP 409. A status update increments the version without contacting the visitor or forwarding the lead. The migration adds `resolved_at` and `inbox_version`, both zero for existing leads.
 - `export` requires a string `id` and returns one record with its site and kind. Agent exports include context and ordered events, excluding internal locks and session keys.
 - `delete` requires a string `id` and an explicit `confirm` string in the form `<agent-domain>/<kind>/<id>`. It removes only that lead or one closed, idle conversation with its events and request tracking. Separate leads, child conversations, sessions and downstream copies remain. Never log request bodies or exports. No bulk operation is exposed.
 

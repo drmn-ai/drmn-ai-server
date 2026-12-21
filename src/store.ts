@@ -72,6 +72,15 @@ export const SCHEMA = [
 		page_url text NOT NULL DEFAULT '', channel text NOT NULL,
 		delivered smallint NOT NULL DEFAULT 0, created_at bigint NOT NULL)`,
 	`CREATE INDEX IF NOT EXISTS leads_site ON leads (site, created_at)`,
+	// Existing saved leads start open, including leads already forwarded by email.
+	`DO $$ BEGIN
+		IF NOT EXISTS (SELECT FROM pg_attribute WHERE attrelid='leads'::regclass
+			AND attname='inbox_version' AND NOT attisdropped) THEN
+			ALTER TABLE leads ADD COLUMN IF NOT EXISTS resolved_at bigint NOT NULL DEFAULT 0,
+				ADD COLUMN IF NOT EXISTS inbox_version integer NOT NULL DEFAULT 0;
+		END IF;
+	END $$`,
+	`CREATE INDEX IF NOT EXISTS leads_open ON leads (site, created_at, id) WHERE resolved_at=0`,
 ];
 
 type Sql = ReturnType<typeof postgres>;
