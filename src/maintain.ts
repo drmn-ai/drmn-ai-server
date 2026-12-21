@@ -12,6 +12,14 @@ import { safeGet } from './http.ts';
 export async function maintain(db: Db, sites: SiteConfig[], get: typeof safeGet = safeGet): Promise<Record<string, unknown>> {
 	const report: Record<string, unknown> = {};
 	for (const site of sites) {
+		// Only explicitly published intervals can expire a resolved request.
+		// Check the current status and setting in the same statement.
+		await db.run(`DELETE FROM leads AS l USING doorman_settings AS s
+			WHERE l.site=? AND s.site=l.site AND l.resolved_at>0
+			AND l.resolved_at <= extract(epoch FROM now()) - 86400 *
+			CASE s.changes->'resolved_days'
+				WHEN '30'::jsonb THEN 30 WHEN '90'::jsonb THEN 90
+				WHEN '180'::jsonb THEN 180 WHEN '365'::jsonb THEN 365 END`, [site.id]);
 		try {
 			report[site.id] = await crawl(db, site.id, site.website, get, { about: site.about, skip_pages: site.skip_pages });
 		} catch (e) {

@@ -120,3 +120,27 @@ test('only an owner can refresh the configured public site, without deleting old
 	assert.equal((await call('POST',path,data,headers)).status,429);
 	assert.equal((await db.all('SELECT * FROM doorman_settings')).length,0);
 });
+
+test('privacy controls default to off and daily expiry respects site, resolution time and reopening',async()=>{
+	const {maintain}=await import('../src/maintain.ts');
+	const {call,app,db}=await testApp({sites:[SITE,other],env});
+	const save=(changes:object,revision=0)=>call('POST','/v1/console',{changes,revision},{Authorization:'Bearer '+key});
+	for(const changes of [{resolved_days:-1},{resolved_days:1},{resolved_days:'30'},{require_ack:true},{privacy_notice:'a'.repeat(301)}])
+		assert.equal((await save(changes)).status,400);
+	const now=Math.floor(Date.now()/1000);
+	const old=now-86400*31;
+	for (const [id,site,resolved] of [[1,SITE.id,old],[2,other.id,old],[3,SITE.id,now],[4,SITE.id,0],[5,SITE.id,old]] as const)
+		await db.run("INSERT INTO leads(id,site,email,summary,channel,created_at,resolved_at) VALUES (?,?,'a@example.test','visit','web',?,?)",[id,site,old,resolved]);
+	const run=()=>maintain(db,[SITE,other],async()=>null);
+	const ids=async()=>(await db.all("SELECT id::text AS key FROM leads ORDER BY id")).map(r=>r.key);
+	await run();
+	assert.deepEqual(await ids(),['1','2','3','4','5']);
+	assert.equal((await save({privacy_notice:'Use of sample chat',require_ack:true,resolved_days:30})).status,200);
+	const embed=async(host:string)=>(await app.fetch(new Request('https://'+host+'/embed.js',{headers:{Host:host}}))).text();
+	assert.match(await embed(SITE.domain),/Use of sample chat/);
+	assert.doesNotMatch(await embed(other.domain),/Use of sample chat/);
+	assert.equal((await save({privacy_notice:''},1)).status,400);
+	await db.run('UPDATE leads SET resolved_at=0 WHERE id=5');
+	await run();
+	assert.deepEqual(await ids(),['2','3','4','5']);
+});

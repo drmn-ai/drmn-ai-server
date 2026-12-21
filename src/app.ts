@@ -672,6 +672,8 @@ export function createApp(deps: AppDeps): Hono {
 			rest: `${base}/v1/`,
 			worklet: versionedAsset(base, 'mic-worklet.js', WORKLET_VERSION),
 			chat: config.chat,
+			privacyNotice: config.privacy?.privacy_notice.trim() || '',
+			requireAck: config.privacy?.require_ack === true,
 			voice: voiceReady(current(c)),
 			position: widgetPosition(config.position || env.DOORMAN_POSITION),
 			invite: config.invite.enabled ? { text: config.invite.text, delay: config.invite.delay } : null,

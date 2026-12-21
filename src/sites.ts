@@ -105,6 +105,8 @@ export interface SiteConfig {
 	 * Visitor handoff. On by default: a lead is stored even when no inbox or webhook is set.
 	 * Set enabled to false to keep the assistant information-only.
 	 */
+	/** Optional controls published by the managed site owner. */
+	privacy?: { resolved_days: number; privacy_notice: string; require_ack: boolean };
 	leads: LeadConfig;
 	/**
 	 * Guest order lookup in website chat. Off until `url` names the site's order service, which

@@ -100,3 +100,26 @@ test('the owner inbox keeps delivery separate from resolution, including old lea
 	assert.equal((await send({action:'delete',id:'18',confirm:domain+'/lead/18'})).status,200);
 	assert.deepEqual(await counts(), { open: 16, unsent: 8, resolved: 0 });
 });
+
+test('request links are masked, site scoped and searchable outside the first page', async () => {
+	const { call,db } = await testApp({env:{...env, DOORMAN_PUBLISH:'enabled'}});
+	const send = (body:object) => call('POST',path,{ kind:'lead',domain,...body },headers);
+	await db.run(`INSERT INTO leads (id,site,email,summary,channel,created_at,resolved_at)
+		SELECT n, CASE WHEN n=1 THEN 'other' ELSE ? END,'jo@example.test','WordPress pricing 50% private','voice',100,CASE WHEN n=2 THEN 150 ELSE 0 END FROM generate_series(1,18) n`,[SITE.id]);
+	const link=await send({action:'lookup',id:'2'});
+	assert.equal(link.status,200);
+	assert.equal((link.json.items as {resolvedAt:number}[])[0].resolvedAt,150);
+	assert.doesNotMatch(JSON.stringify(link.json),/jo@|private|pricing/);
+	assert.equal((await send({action:'lookup',id:'1'})).status,404);
+	assert.equal((await send({action:'lookup',id:'2',kind:'conversation'})).status,400);
+	assert.equal((await send({action:'inbox',view:'all',channel:'bad'})).status,400);
+	const list = async (args:object) => (await send({action:'inbox',view:'all',...args})).json.items as {id:string;subject:string}[];
+	assert.equal((await list({oldest:true,search:'50%',channel:'voice'}))[0].id,'2');
+	assert.equal((await list({oldest:true,cursor:{at:100,id:'16'}}))[0].id,'17');
+	assert.deepEqual(await list({search:'_'}),[]);
+	assert.deepEqual(await list({channel:'chat'}),[]);
+	const hit=await list({search:'#2'});
+	assert.equal(hit.length,1);
+	assert.equal(hit[0].subject,'WordPress setup');
+	assert.doesNotMatch(JSON.stringify(hit),/jo@|private|pricing/);
+});

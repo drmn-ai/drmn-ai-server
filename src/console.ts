@@ -17,6 +17,7 @@ type Fields = Record<string, string | number | boolean>;
 type Revision = SavedSettings & { exists: boolean };
 
 const lengths: Record<string, number> = {
+	privacy_notice: 300,
 	assistant_name: 80,
 	title: 120,
 	subtitle: 220,
@@ -45,6 +46,9 @@ function defaults(s: SiteConfig, env: Env): Fields {
 		voice: s.voice,
 		agents: s.agents,
 		leads: s.leads.enabled,
+		resolved_days: s.privacy?.resolved_days ?? 0,
+		privacy_notice: s.privacy?.privacy_notice ?? '',
+		require_ack: s.privacy?.require_ack ?? false,
 		position: s.position || env.DOORMAN_POSITION || 'bottom-right',
 		color: s.color,
 		invite_enabled: s.invite.enabled,
@@ -58,6 +62,7 @@ function defaults(s: SiteConfig, env: Env): Fields {
 
 function valid(s: SiteConfig, base: Fields, key: string, value: unknown): boolean {
 	if (!Object.hasOwn(base, key) || typeof base[key] !== typeof value) return false;
+	if (key === 'resolved_days') return typeof value === 'number' && [0, 30, 90, 180, 365].includes(value);
 	if (value === base[key]) return true;
 	if (typeof value === 'boolean') return key !== 'leads' || !value || !s.orders.url;
 	if (typeof value === 'number')
@@ -71,7 +76,7 @@ function valid(s: SiteConfig, base: Fields, key: string, value: unknown): boolea
 	if (key === 'position') return WIDGET_POSITIONS.some((p) => p === value);
 	return (
 		[...value].length <= lengths[key] &&
-		(['assistant_name', 'instructions', 'about', 'subtitle'].includes(key) || value.trim().length > 0)
+		(['assistant_name', 'instructions', 'about', 'subtitle', 'privacy_notice'].includes(key) || value.trim().length > 0)
 	);
 }
 
@@ -101,6 +106,14 @@ function apply(s: SiteConfig, base: Fields, changes: Fields, env: Env): SiteConf
 				break;
 			case 'invite_enabled':
 				result.invite.enabled = Boolean(value);
+				break;
+			case 'resolved_days':
+			case 'privacy_notice':
+			case 'require_ack':
+				result.privacy ??= { resolved_days: 0, privacy_notice: '', require_ack: false };
+				if (key === 'resolved_days') result.privacy.resolved_days = Number(value);
+				if (key === 'privacy_notice') result.privacy.privacy_notice = String(value);
+				if (key === 'require_ack') result.privacy.require_ack = Boolean(value);
 				break;
 			case 'leads':
 				result.leads.enabled = Boolean(value);
@@ -235,6 +248,8 @@ export function createConsole(db: Db, sites: SiteConfig[], env: Env, counter: Ca
 		const invalid = picked.invalidChat || picked.invalidVoice;
 		if (invalid) return reply(400, { error: 'Invalid provider selection', field: invalid });
 		const effective = apply(site, base, changes, env);
+		if (effective.privacy?.require_ack && !effective.privacy.privacy_notice.trim())
+			return reply(400, { error: 'A visitor notice is required', field: 'privacy_notice' });
 		const resolved = credentials(effective, env, current.provider_keys, changes);
 		for (const [channel, provider, keys] of [
 			['chat', picked.chat, ['chat_provider', 'model', 'chat_key']],

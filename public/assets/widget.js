@@ -118,6 +118,10 @@ form button { height: 40px; padding: 0 14px; border-radius: 12px; background: va
 form button.ghost { background: #f3f4f6; color: #111827; display: inline-flex; align-items: center; gap: 6px; }
 form button.live { background: #b91c1c; color: #fff; }
 form button:disabled { opacity: .55; cursor: default; }
+.privacy { margin: 0; padding: 10px 14px; border-top: 1px solid #dbe2eb; color: #334155; background: #f4f7fa; font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; max-height: 42%; overflow: auto; flex-shrink: 0; }
+.privacy p { margin: 0; white-space: pre-line; }
+.privacy button { margin-top: 8px; min-height: 40px; padding: 7px 15px; background: var(--fd); color: #fff; border-radius: 8px; }
+form[inert] { opacity: .55; }
 form svg { width: 18px; height: 18px; }
 @media (max-width: 520px) {
 	:host(.middle-right), :host(.middle-left) { top: auto; bottom: 20px; transform: none; }
@@ -170,6 +174,31 @@ form svg { width: 18px; height: 18px; }
 			this.shown = new Map();
 			this.chatTargets = new Map();
 
+			// Agreement belongs to this instance only. Do not persist it or auto-send a queued question.
+			if ( cfg.privacyNotice ) {
+				const form = root.querySelector( 'form' );
+				const notice = document.createElement( 'div' );
+				notice.className = 'privacy';
+				const copy = document.createElement( 'p' );
+				copy.textContent = cfg.privacyNotice;
+				notice.appendChild( copy );
+				form.before( notice );
+				if ( cfg.requireAck ) {
+					const button = document.createElement( 'button' );
+					button.type = 'button';
+					button.textContent = t.agree || 'I agree';
+					this.agree = button;
+					form.inert = true;
+					button.addEventListener( 'click', () => {
+						this.agree = null;
+						form.inert = false;
+						notice.remove();
+						( this.input || this.talk ).focus();
+					} );
+					notice.appendChild( button );
+				}
+			}
+
 			const launch = root.querySelector( '.launch' );
 			const toggle = ( open ) => {
 				this.wrap.classList.toggle( 'open', open );
@@ -179,7 +208,7 @@ form svg { width: 18px; height: 18px; }
 					if ( ! this.log.children.length ) {
 						this.add( 'bot', t.greeting );
 					}
-					( this.input || this.talk ).focus();
+					( this.agree || this.input || this.talk ).focus();
 				} else {
 					// Closing the panel (the button, the close mark or Escape) cancels a page the doorman was about to open.
 					clearTimeout( this.opening );
@@ -336,6 +365,7 @@ form svg { width: 18px; height: 18px; }
 		// ------------------------------------------------------------ chat
 
 		async send() {
+			if ( this.agree ) { this.agree.focus(); return; }
 			const text = this.input ? this.input.value.trim() : '';
 			if ( ! text || this.busy ) {
 				return;
@@ -381,6 +411,7 @@ form svg { width: 18px; height: 18px; }
 		}
 
 		async postMessages( messages ) {
+			if ( this.agree ) { this.agree.focus(); return; }
 			if ( this.busy || ! cfg.chat || ! messages.length ) {
 				return;
 			}
@@ -431,6 +462,7 @@ form svg { width: 18px; height: 18px; }
 		// ------------------------------------------------------------ voice
 
 		async startCall( recap ) {
+			if ( this.agree ) { this.agree.focus(); return; }
 			const call = ( this.call = { nodes: [], playing: [], playAt: 0, provider: 'xai', pending: [], queued: [], cancelled: {} } );
 			call.recap = Array.isArray( recap ) ? recap : null;
 			this.talk.classList.add( 'live' );
@@ -1361,6 +1393,7 @@ form svg { width: 18px; height: 18px; }
 		 * page play sound. Otherwise it waits for one tap, which browsers require before a page may play sound.
 		 */
 		resumeCall( recap ) {
+			if ( this.agree ) { this.agree.focus(); return; }
 			let allowed = false;
 			try {
 				const probe = new AudioContext();
