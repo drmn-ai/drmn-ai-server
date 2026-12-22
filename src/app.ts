@@ -399,6 +399,10 @@ export function createApp(deps: AppDeps): Hono {
 		if (origin === null) {
 			return fail(c, 403, "This endpoint is for this website's own widget.", null);
 		}
+		// The visitor limit comes before the body is read or decoded, as it did before the notice check.
+		if (!(await s.limits.allow(`chat_${visitor(clientIp(c))}`, 20, 300))) {
+			return fail(c, 429, "You're sending messages quickly. Please wait a few minutes.", origin);
+		}
 		const raw = await c.req.text();
 		let input: unknown = null;
 		try {
@@ -407,9 +411,6 @@ export function createApp(deps: AppDeps): Hono {
 			input = null;
 		}
 		if (!acknowledged(s.config, input)) return json(c, 409, noticeRequired(s.config), widgetHeaders(origin));
-		if (!(await s.limits.allow(`chat_${visitor(clientIp(c))}`, 20, 300))) {
-			return fail(c, 429, "You're sending messages quickly. Please wait a few minutes.", origin);
-		}
 		const list = input !== null && typeof input === 'object' && Array.isArray((input as { messages?: unknown }).messages) ? (input as { messages: unknown[] }).messages : [];
 		const messages: ChatMessage[] = [];
 		// What the visitor typed, for the lead and order checks. When the 2,000-character cut falls

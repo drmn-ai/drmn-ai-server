@@ -204,6 +204,12 @@ form svg { width: 18px; height: 18px; }
 					if ( this.call ) {
 						this.endCall();
 					}
+					// Closing also drops a call waiting to continue, so the next page never starts it unseen.
+					this.pendingResume = null;
+					if ( this.resumeRow ) {
+						this.resumeRow.remove();
+						this.resumeRow = null;
+					}
 				}
 			};
 			launch.addEventListener( 'click', () => toggle( ! this.wrap.classList.contains( 'open' ) ) );
