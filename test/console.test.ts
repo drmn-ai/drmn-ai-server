@@ -201,6 +201,41 @@ test('chat and voice reject missing or outdated agreement before issuing provide
 	assert.equal((await voice(current)).status, 200);
 });
 
+test('a refusal carries the current notice so the widget can ask in place, and call leads need it too', async () => {
+	const { call, db } = await testApp({ env });
+	const origin = { Origin: SITE.origins[0] };
+	const lead = { email: 'a@example.test', summary: 'Call me back', channel: 'voice' };
+	assert.notEqual((await call('POST', '/v1/leads', lead, origin)).status, 409);
+	await db.run(`INSERT INTO doorman_settings(site,revision,changes,updated) VALUES (?,1,'{"require_ack":true,"privacy_notice":"Calls are processed by AI."}',1)`, [SITE.id]);
+	for (const [path, body] of [['/v1/chat', { messages: [{ role: 'user', content: 'Hi' }] }], ['/v1/voice/session', {}], ['/v1/leads', lead]] as const) {
+		const refused = await call('POST', path, body, origin);
+		assert.equal(refused.status, 409, path);
+		assert.equal(refused.json.error, 'notice_required');
+		assert.equal(refused.json.notice, 'Calls are processed by AI.');
+		assert.match(String(refused.json.notice_version), /^[0-9a-f]{64}$/);
+		assert.match(String(refused.json.message), /reload/);
+		assert.equal(refused.headers.get('access-control-allow-origin'), SITE.origins[0]);
+	}
+	const version = String((await call('POST', '/v1/leads', lead, origin)).json.notice_version);
+	assert.equal((await db.all('SELECT * FROM leads')).length, 1);
+	assert.equal((await call('POST', '/v1/leads', { ...lead, notice_ack: version }, origin)).status, 200);
+	assert.equal((await db.all('SELECT * FROM leads')).length, 2);
+});
+
+test('repeated notice refusals are bounded before decoding and never consume provider budgets', async () => {
+	const { call, db, jobs } = await testApp({ env });
+	await db.run(`INSERT INTO doorman_settings(site,revision,changes,updated) VALUES (?,1,'{"require_ack":true,"privacy_notice":"First"}',1)`, [SITE.id]);
+	for (const path of ['/v1/chat', '/v1/voice/session', '/v1/leads']) {
+		for (let attempt = 1; attempt <= 21; attempt++) {
+			const result = await call('POST', path, {}, { Origin: SITE.origins[0] });
+			assert.equal(result.status, attempt <= 20 ? 409 : 429, path);
+		}
+	}
+	await Promise.all(jobs);
+	assert.equal((await db.all('SELECT * FROM doorman_daily')).length, 0);
+	assert.equal((await db.all('SELECT * FROM leads')).length, 0);
+});
+
 test('every managed site expires its leads before any site is crawled', async () => {
 	const { maintain } = await import('../src/maintain.ts');
 	const { managedSites } = await import('../src/console.ts');

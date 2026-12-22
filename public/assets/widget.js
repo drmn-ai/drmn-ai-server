@@ -184,34 +184,7 @@ form svg { width: 18px; height: 18px; }
 
 			// Agreement belongs to this instance only. Do not persist it or auto-send a queued question.
 			if ( cfg.privacyNotice ) {
-				const form = this.form;
-				const notice = document.createElement( 'div' );
-				notice.className = 'privacy';
-				const copy = document.createElement( 'p' );
-				copy.textContent = cfg.privacyNotice;
-				notice.appendChild( copy );
-				form.before( notice );
-				if ( cfg.requireAck ) {
-					const button = document.createElement( 'button' );
-					button.type = 'button';
-					button.textContent = t.agree || 'I agree';
-					this.agree = button;
-					form.inert = true;
-					button.addEventListener( 'click', () => {
-						this.noticeAck = cfg.noticeVersion;
-						this.agree = null;
-						form.inert = false;
-						notice.remove();
-						( this.input || this.talk ).focus();
-						// A call that was on before this page waits for an explicit tap, never starts by itself here.
-						const resume = this.pendingResume;
-						this.pendingResume = null;
-						if ( resume && ! this.call ) {
-							this.offerResume( resume.recap, resume.muted );
-						}
-					} );
-					notice.appendChild( button );
-				}
+				this.showNotice( cfg.privacyNotice, cfg.requireAck === true, cfg.noticeVersion );
 			}
 
 			const launch = root.querySelector( '.launch' );
@@ -344,6 +317,67 @@ form svg { width: 18px; height: 18px; }
 			}
 		}
 
+		/**
+		 * Shows the site's visitor notice above the form. With `require`, chat and calls wait for "I agree",
+		 * which records `version` for the requests that follow.
+		 */
+		showNotice( text, require, version ) {
+			if ( this.agree || ! text ) {
+				return;
+			}
+			const form = this.form;
+			if ( this.notice ) {
+				this.notice.remove();
+			}
+			const notice = ( this.notice = document.createElement( 'div' ) );
+			notice.className = 'privacy';
+			const copy = document.createElement( 'p' );
+			copy.textContent = text;
+			notice.appendChild( copy );
+			form.before( notice );
+			if ( ! require ) {
+				return;
+			}
+			const button = document.createElement( 'button' );
+			button.type = 'button';
+			button.textContent = t.agree || 'I agree';
+			this.agree = button;
+			// During a call the form keeps Stop and Mute working; only what needs agreement waits.
+			form.inert = ! this.call;
+			button.addEventListener( 'click', () => {
+				this.noticeAck = version;
+				this.agree = null;
+				form.inert = false;
+				notice.remove();
+				this.notice = null;
+				( this.input || this.talk ).focus();
+				// A call that was on before this page waits for an explicit tap, never starts by itself here.
+				const resume = this.pendingResume;
+				this.pendingResume = null;
+				if ( resume && ! this.call ) {
+					this.offerResume( resume.recap, resume.muted );
+				}
+			} );
+			notice.appendChild( button );
+		}
+
+		/**
+		 * The server refuses with 409 and the current notice when this page has not agreed to it: the owner
+		 * turned the requirement on, or changed the notice, after the page loaded. Shows it in place.
+		 */
+		needsAgreement( res, data ) {
+			if ( res.status !== 409 || ! data || data.error !== 'notice_required' || typeof data.notice !== 'string' || ! data.notice.trim()
+				|| typeof data.notice_version !== 'string' || ! /^[0-9a-f]{64}$/.test( data.notice_version ) ) {
+				return false;
+			}
+			// The server allows 300 characters counted as code points, so an emoji never cuts the end off.
+			this.showNotice( Array.from( data.notice.trim() ).slice( 0, 300 ).join( '' ), true, data.notice_version );
+			if ( this.agree ) {
+				this.agree.focus();
+			}
+			return true;
+		}
+
 		/** Hides the invite for the rest of the visit. */
 		dropInvite() {
 			if ( this.inviteTimer ) {
@@ -456,6 +490,25 @@ form svg { width: 18px; height: 18px; }
 					body: JSON.stringify( body ),
 				} );
 				const data = await res.json();
+				if ( this.needsAgreement( res, data ) ) {
+					// Not sent: give the visitor's words back so they can send them once they agree.
+					typing.remove();
+					const last = this.history[ this.history.length - 1 ];
+					if ( last && last.role === 'user' && last.content === messages[ messages.length - 1 ].content ) {
+						this.history.pop();
+						const mine = Array.from( this.log.querySelectorAll( '.msg.me' ) ).pop();
+						if ( mine && mine.textContent === last.content ) {
+							mine.remove();
+						}
+						// Keep both when the visitor has started another message meanwhile, the refused one first.
+						if ( this.input ) {
+							const draft = this.input.value.trim();
+							this.input.value = draft ? last.content + '\n' + draft : last.content;
+						}
+					}
+					this.busy = false;
+					return;
+				}
 				const reply = data.reply || data.message || t.error;
 				typing.className = 'msg bot';
 				typing.textContent = '';
@@ -573,6 +626,10 @@ form svg { width: 18px; height: 18px; }
 			try {
 				const res = await fetch( cfg.rest + 'voice/session', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify( { notice_ack: this.noticeAck } ) } );
 				const data = await res.json();
+				if ( this.call === call && this.needsAgreement( res, data ) ) {
+					status.remove();
+					return this.endCall( true );
+				}
 				if ( res.ok && data && data.provider === 'vapi' ) {
 					// The server has already created this call, so a visitor who leaves from here on still hangs it up.
 					call.provider = 'vapi';
@@ -1796,7 +1853,9 @@ form svg { width: 18px; height: 18px; }
 		}
 
 		async sendRequest( box, inputs, button, err ) {
+			if ( this.agree ) { this.agree.focus(); return; }
 			const body = {};
+			if ( this.noticeAck ) { body.notice_ack = this.noticeAck; }
 			Object.keys( inputs ).forEach( ( key ) => { body[ key ] = inputs[ key ].value.trim(); } );
 			if ( ! body.name || ! body.contact ) {
 				err.textContent = t.formMissing || t.error;
@@ -1812,6 +1871,10 @@ form svg { width: 18px; height: 18px; }
 					body: JSON.stringify( body ),
 				} );
 				const data = await res.json();
+				if ( this.needsAgreement( res, data ) ) {
+					button.disabled = false;
+					return;
+				}
 				if ( ! res.ok || ! data.ok ) {
 					err.textContent = data.message || t.error;
 					button.disabled = false;
@@ -1863,9 +1926,12 @@ form svg { width: 18px; height: 18px; }
 				const res = await fetch( cfg.rest + 'tool', {
 					method: 'POST',
 					headers: { 'Content-Type': 'application/json' },
-					body: JSON.stringify( { name: name, arguments: args, channel: 'voice', page: location.href } ),
+					body: JSON.stringify( { name: name, arguments: args, channel: 'voice', page: location.href, notice_ack: this.noticeAck } ),
 				} );
 				const data = await res.json();
+				if ( this.needsAgreement( res, data ) ) {
+					return { message: 'Not saved. Wait for the visitor to agree to the current notice before trying again.' };
+				}
 				if ( ! res.ok || ! data || typeof data !== 'object' ) {
 					return { error: ( data && data.message ) || 'Unknown tool.' };
 				}
@@ -1903,6 +1969,15 @@ form svg { width: 18px; height: 18px; }
 		}
 
 		async submitLead( args ) {
+			if ( this.agree ) {
+				return { ok: false, saved: false, delivered: false, message: 'Wait for the visitor to agree to the current notice before trying again.' };
+			}
+			// WordPress exposes capture_lead through its existing tool endpoint.
+			if ( cfg.leadCapture === true ) {
+				const result = await this.runTool( 'capture_lead', args );
+				this.noteLead( result );
+				return result;
+			}
 			let data = { ok: false, saved: false, delivered: false, message: t.error };
 			try {
 				const res = await fetch( cfg.rest + 'leads', {
@@ -1915,9 +1990,15 @@ form svg { width: 18px; height: 18px; }
 						summary: args.summary || '',
 						page: location.href,
 						channel: 'voice',
+						...( this.noticeAck ? { notice_ack: this.noticeAck } : {} ),
 					} ),
 				} );
 				const body = await res.json();
+				if ( this.needsAgreement( res, body ) ) {
+					// The owner required agreement, or changed the notice, during this call. The doorman can try again once the visitor agrees.
+					return { ok: false, saved: false, delivered: false,
+						message: 'Not saved yet. The visitor must first press I agree under the site notice shown in the chat, then you can try again.' };
+				}
 				data = body && typeof body === 'object' ? body : data;
 			} catch ( err ) {}
 			this.noteLead( data );
