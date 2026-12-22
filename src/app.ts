@@ -244,7 +244,7 @@ export function createApp(deps: AppDeps): Hono {
 
 	// Manual refresh only reads the configured public site. Like the daily run, it drops pages the
 	// sitemap no longer lists, so the count matches the site. Pages that failed to load are kept, and
-	// nothing is dropped when no sitemap could be read.
+	// nothing is dropped unless the whole sitemap was read.
 	app.post('/v1/console/refresh', (c) => controls.handle(c.req.raw, c.req.header('host')?.toLowerCase() ?? '',
 		async (config, input) => {
 			const response = (status: number, result: object) => Response.json({ domain: config.domain, ...result },

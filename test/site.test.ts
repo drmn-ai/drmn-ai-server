@@ -219,3 +219,31 @@ test('a crawl drops pages the sitemap no longer lists, but not when the sitemap 
 	await crawl(db, 'wp', 'https://www.wp.test/', redirectingGet(fewer, { 'https://www.wp.test/sitemap.xml': 'https://www.wp.test/sitemap_index.xml' }));
 	assert.equal(await count(), 2);
 });
+
+test('every sitemap robots.txt lists is read, and a child sitemap that fails to load keeps its pages', async () => {
+	const pages = {
+		'https://two.test/robots.txt': 'Sitemap: https://two.test/post-sitemap.xml\nSitemap: https://two.test/page-sitemap.xml\n',
+		'https://two.test/post-sitemap.xml': '<urlset><url><loc>https://two.test/hello/</loc></url></urlset>',
+		'https://two.test/page-sitemap.xml': '<urlset><url><loc>https://two.test/</loc></url><url><loc>https://two.test/about/</loc></url></urlset>',
+		'https://two.test/': HOME,
+		'https://two.test/hello/': SERVICES,
+		'https://two.test/about/': SERVICES,
+	};
+	assert.deepEqual(await sitemapUrls('https://two.test/', redirectingGet(pages, {})), ['https://two.test/hello/', 'https://two.test/', 'https://two.test/about/']);
+	const { db } = await freshDb();
+	const count = async () => (await db.all('SELECT count(*)::int AS n FROM pages WHERE site = ?', ['two']))[0].n;
+	await crawl(db, 'two', 'https://two.test/', redirectingGet(pages, {}));
+	assert.equal(await count(), 3);
+	// The post sitemap times out: the post stays indexed.
+	const { ['https://two.test/post-sitemap.xml']: _, ...partial } = pages;
+	await crawl(db, 'two', 'https://two.test/', redirectingGet(partial, {}));
+	assert.equal(await count(), 3);
+	// The same inside a sitemap index.
+	const index = {
+		...partial,
+		'https://two.test/robots.txt': '',
+		'https://two.test/sitemap.xml': '<sitemapindex><sitemap><loc>https://two.test/post-sitemap.xml</loc></sitemap><sitemap><loc>https://two.test/page-sitemap.xml</loc></sitemap></sitemapindex>',
+	};
+	await crawl(db, 'two', 'https://two.test/', redirectingGet(index, {}));
+	assert.equal(await count(), 3);
+});

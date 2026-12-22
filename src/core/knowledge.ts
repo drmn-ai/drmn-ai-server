@@ -350,8 +350,8 @@ async function getOnSite(address: string, website: URL, get: typeof safeGet, max
 	return null;
 }
 
-/** Where the site keeps its sitemap: robots.txt first, then the usual addresses, WordPress's included. */
-async function sitemapRoots(website: URL, get: typeof safeGet): Promise<string[]> {
+/** The sitemaps robots.txt lists, read as https on the site. All of them together make the sitemap. */
+async function robotsSitemaps(website: URL, get: typeof safeGet): Promise<string[]> {
 	const roots: string[] = [];
 	const robots = await getOnSite(new URL('/robots.txt', website).href, website, get, 200_000, 'text/plain');
 	if (robots !== null && robots.status === 200) {
@@ -362,17 +362,17 @@ async function sitemapRoots(website: URL, get: typeof safeGet): Promise<string[]
 			}
 		}
 	}
-	for (const path of ['/sitemap.xml', '/sitemap_index.xml', '/wp-sitemap.xml']) {
-		roots.push(new URL(path, website).href);
-	}
 	return roots;
 }
 
 /**
  * Page URLs from the site's sitemap, one level of sitemap indexes deep, on the site's own host.
- * `found` is false when no sitemap could be read, and the list is then just the home page.
+ * The sitemaps robots.txt lists are read together; without them, the first of /sitemap.xml,
+ * /sitemap_index.xml and /wp-sitemap.xml that loads (WordPress's included).
+ * `complete` is true only when a sitemap was read and every sitemap it names loaded too. When no
+ * sitemap could be read, the list is just the home page.
  */
-export async function readSitemap(website: string, get: typeof safeGet = safeGet): Promise<{ urls: string[]; found: boolean }> {
+export async function readSitemap(website: string, get: typeof safeGet = safeGet): Promise<{ urls: string[]; complete: boolean }> {
 	const site = new URL(website);
 	const locs = (xml: string) => [...xml.matchAll(/<loc>\s*(?:<!\[CDATA\[)?\s*([^<\s\]]+)\s*(?:\]\]>)?\s*<\/loc>/gi)].map((m) => decodeEntities(m[1]));
 	const urls: string[] = [];
@@ -384,32 +384,52 @@ export async function readSitemap(website: string, get: typeof safeGet = safeGet
 			}
 		}
 	};
-	let found = false;
-	for (const root of await sitemapRoots(site, get)) {
+	let missed = false;
+	/** Reads one sitemap or sitemap index. False when it did not load. */
+	const read = async (root: string): Promise<boolean> => {
 		const sitemap = await getOnSite(root, site, get, 2_000_000, 'application/xml');
 		if (sitemap === null || sitemap.status !== 200 || !/<(urlset|sitemapindex)\b/i.test(sitemap.body)) {
-			continue;
+			return false;
 		}
-		found = true;
 		if (/<sitemapindex\b/i.test(sitemap.body)) {
-			const children = locs(sitemap.body).filter((child) => !ARCHIVE_SITEMAP.test(child)).slice(0, 20);
-			for (const child of children) {
+			const children = locs(sitemap.body).filter((child) => !ARCHIVE_SITEMAP.test(child));
+			missed ||= children.length > 20;
+			for (const child of children.slice(0, 20)) {
 				const address = onSite(child, site);
 				const sub = address === null ? null : await getOnSite(address, site, get, 2_000_000, 'application/xml');
 				if (sub !== null && sub.status === 200) {
 					visit(locs(sub.body));
+				} else if (address !== null) {
+					missed = true;
 				}
 			}
 		} else {
 			visit(locs(sitemap.body));
 		}
-		break;
+		return true;
+	};
+	let found = false;
+	for (const root of await robotsSitemaps(site, get)) {
+		if (await read(root)) {
+			found = true;
+		} else {
+			missed = true;
+		}
+	}
+	if (!found) {
+		missed = false;
+		for (const path of ['/sitemap.xml', '/sitemap_index.xml', '/wp-sitemap.xml']) {
+			if (await read(new URL(path, site).href)) {
+				found = true;
+				break;
+			}
+		}
 	}
 	const home = website.replace(/\/$/, '');
 	if (!urls.some((u) => u.replace(/\/$/, '') === home)) {
 		urls.unshift(website);
 	}
-	return { urls: urls.slice(0, MAX_PAGES), found };
+	return { urls: urls.slice(0, MAX_PAGES), complete: found && !missed };
 }
 
 /** Page URLs from a sitemap or sitemap index, one level of indexes deep, on the site's own host. */
@@ -448,8 +468,9 @@ export async function crawl(db: Db, site: string, website: string, get: typeof s
 		}
 	};
 	await Promise.all([worker(), worker(), worker(), worker()]);
-	// Without a sitemap the crawl saw only the home page, which says nothing about the other pages.
-	if (prune && sitemap.found && kept.length) {
+	// Drop pages only when the whole sitemap was read. Without it, or with a part missing, a page
+	// absent from the list may still be on the site.
+	if (prune && sitemap.complete && kept.length) {
 		const known = await db.all('SELECT url FROM pages WHERE site = ?', [site]);
 		for (const row of known) {
 			if (!kept.includes(String(row.url)) && !failed.includes(String(row.url))) {
