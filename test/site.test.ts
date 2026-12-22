@@ -165,3 +165,57 @@ test('the served widget is the plugin widget', (t) => {
 		t.diagnostic('DOORMAN_PLUGIN_DIR not set, so the widget was not compared with the plugin');
 	}
 });
+
+/** Serves fixed documents, and answers some addresses with a redirect, as WordPress does. */
+function redirectingGet(pages: Record<string, string>, redirects: Record<string, string>) {
+	return async (url: string) => {
+		if (!url.startsWith('https://')) return null;
+		if (redirects[url]) return { status: 301, body: '', headers: new Headers({ location: redirects[url] }) };
+		const body = pages[url];
+		return body === undefined ? { status: 404, body: '', headers: new Headers() } : { status: 200, body, headers: new Headers() };
+	};
+}
+
+const WP = {
+	'https://www.wp.test/robots.txt': 'User-agent: *\nDisallow:\n\nSitemap: http://www.wp.test/sitemap_index.xml\n',
+	'https://www.wp.test/sitemap_index.xml': '<sitemapindex><sitemap><loc>http://www.wp.test/post-sitemap.xml</loc></sitemap><sitemap><loc>http://www.wp.test/page-sitemap.xml</loc></sitemap><sitemap><loc>http://www.wp.test/category-sitemap.xml</loc></sitemap><sitemap><loc>http://www.wp.test/author-sitemap.xml</loc></sitemap></sitemapindex>',
+	'https://www.wp.test/post-sitemap.xml': '<urlset><url><loc>http://www.wp.test/hello/</loc></url></urlset>',
+	'https://www.wp.test/page-sitemap.xml': '<urlset><url><loc>https://www.wp.test/</loc></url><url><loc>https://www.wp.test/services/</loc></url></urlset>',
+	'https://www.wp.test/category-sitemap.xml': '<urlset><url><loc>https://www.wp.test/category/news/</loc></url></urlset>',
+	'https://www.wp.test/author-sitemap.xml': '<urlset><url><loc>https://www.wp.test/author/admin/</loc></url></urlset>',
+	'https://www.wp.test/': HOME,
+	'https://www.wp.test/services/': SERVICES,
+	'https://www.wp.test/hello/': SERVICES,
+};
+
+test('a WordPress sitemap is found through robots.txt and redirects, with http addresses read as https', async () => {
+	const get = redirectingGet(WP, { 'https://www.wp.test/sitemap.xml': 'https://www.wp.test/sitemap_index.xml' });
+	assert.deepEqual(await sitemapUrls('https://www.wp.test/', get), ['https://www.wp.test/hello/', 'https://www.wp.test/', 'https://www.wp.test/services/']);
+	// Without robots.txt, the redirect from /sitemap.xml still leads there.
+	const { ['https://www.wp.test/robots.txt']: _, ...rest } = WP;
+	assert.equal((await sitemapUrls('https://www.wp.test/', redirectingGet(rest, { 'https://www.wp.test/sitemap.xml': 'https://www.wp.test/sitemap_index.xml' }))).length, 3);
+	// WordPress's own sitemap, when nothing redirects.
+	const core = {
+		'https://core.test/wp-sitemap.xml': '<sitemapindex><sitemap><loc>https://core.test/wp-sitemap-posts-page-1.xml</loc></sitemap><sitemap><loc>https://core.test/wp-sitemap-users-1.xml</loc></sitemap></sitemapindex>',
+		'https://core.test/wp-sitemap-posts-page-1.xml': '<urlset><url><loc>https://core.test/</loc></url><url><loc>https://core.test/about/</loc></url></urlset>',
+		'https://core.test/wp-sitemap-users-1.xml': '<urlset><url><loc>https://core.test/author/a/</loc></url></urlset>',
+	};
+	assert.deepEqual(await sitemapUrls('https://core.test/', redirectingGet(core, {})), ['https://core.test/', 'https://core.test/about/']);
+	// A redirect to another site is not followed.
+	assert.deepEqual(await sitemapUrls('https://www.wp.test/', redirectingGet({}, { 'https://www.wp.test/sitemap.xml': 'https://evil.test/sitemap.xml' })), ['https://www.wp.test/']);
+});
+
+test('a crawl drops pages the sitemap no longer lists, but not when the sitemap could not be read', async () => {
+	const { db } = await freshDb();
+	const get = redirectingGet(WP, { 'https://www.wp.test/sitemap.xml': 'https://www.wp.test/sitemap_index.xml' });
+	assert.equal((await crawl(db, 'wp', 'https://www.wp.test/', get)).pages, 3);
+	const count = async () => (await db.all('SELECT count(*)::int AS n FROM pages WHERE site = ?', ['wp']))[0].n;
+	assert.equal(await count(), 3);
+	// The sitemap times out: only the home page is read, and the other pages stay.
+	await crawl(db, 'wp', 'https://www.wp.test/', async (url: string) => (url.endsWith('.xml') || url.endsWith('.txt') ? null : get(url)));
+	assert.equal(await count(), 3);
+	// A post is removed from the sitemap: it leaves the index.
+	const fewer = { ...WP, 'https://www.wp.test/post-sitemap.xml': '<urlset></urlset>' };
+	await crawl(db, 'wp', 'https://www.wp.test/', redirectingGet(fewer, { 'https://www.wp.test/sitemap.xml': 'https://www.wp.test/sitemap_index.xml' }));
+	assert.equal(await count(), 2);
+});
