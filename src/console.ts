@@ -302,9 +302,9 @@ export function createConsole(db: Db, sites: SiteConfig[], env: Env, counter: Ca
 		cache.delete(site.id);
 		return reply(200, { revision: current.revision + 1, updated, ...modelInfo(effective, changes) });
 	}
-	async function config(s: SiteConfig) {
+	async function config(s: SiteConfig, fresh = false) {
 		if (!managed.has(s.id)) return { revision: 0, config: s };
-		const row = await read(s);
+		const row = await read(s, fresh);
 		const config = row.revision ? apply(s, defaults(s, env), row.changes, env) : s;
 		return { revision: row.revision, config, keys: credentials(config, env, row.provider_keys, row.changes) };
 	}

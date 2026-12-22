@@ -483,17 +483,23 @@ Read the [data guide](https://drmn.ai/docs/data). A standalone installation can 
 The ordinary console snapshot excludes visitor records. **Write-enabled console credentials also authorize individual record access.** Keep the key on trusted servers. POST JSON to `/v1/console/records?site=<agent-domain>` on the management host with the same bearer credential and `DOORMAN_PUBLISH=enabled`. Each body must include the matching `domain`, `kind` (`lead` or `conversation`) and one action.
 
 - `list` returns up to 15 masked lead entries or conversation IDs and status. Send the last item's `{at,id}` as `cursor` for the next page. Optional lead filter `email` matches exactly, ignoring case.
-- `inbox` requires `kind` set to `lead` and a `view` of `open`, `unsent` or `resolved`. It uses the same masked pagination as `list`. The `unsent` view is the subset of open leads with no confirmed delivery. The ordinary snapshot includes only counts in `usage.inbox`.
+- `inbox` requires `kind` set to `lead` and a `view` of `open`, `unsent`, `resolved` or `all`. It uses the same masked pagination as `list`. The `unsent` view is the subset of open leads with no confirmed delivery. The ordinary snapshot includes only counts in `usage.inbox`.
 - `detail` with `kind` set to `lead` and a string `id` returns one lead’s contact information, summary, page and version.
 - `resolve` and `reopen` require a lead ID and its integer `version`. Reload on HTTP 409. A status update increments the version without contacting the visitor or forwarding the lead. The migration adds `resolved_at` and `inbox_version`, both zero for existing leads.
 - `export` requires a string `id` and returns one record with its site and kind. Agent exports include context and ordered events, excluding internal locks and session keys.
 - `delete` requires a string `id` and an explicit `confirm` string in the form `<agent-domain>/<kind>/<id>`. It removes only that lead or one closed, idle conversation with its events and request tracking. Separate leads, child conversations, sessions and downstream copies remain. Never log request bodies or exports. No bulk operation is exposed.
 
+#### Visitor agreement and rollback
+
+When the owner publishes a required visitor notice, the widget sends the public `noticeVersion` as `notice_ack` with chat and voice-session requests only after the visitor agrees. A missing or outdated version returns HTTP 409. Reload the page to see the latest notice. Agreement stays in that widget instance and creates no stored consent record. Calls already connected continue until they end.
+
+Keep this check in every rollback build. Versions from before the visitor notice feature ignore the saved setting. If an older build is unavoidable, first turn off chat and voice for affected sites at deployment level and verify both endpoints stay closed. Restore them only after testing a build that enforces the current notice. Keep the additive database columns.
+
 #### Resolved-lead expiry
 
 Expiry is off unless the site owner publishes `resolved_days` of 30, 90, 180 or 365 for a managed site. The deployment value is always 0, so a site outside `DOORMAN_CONTROL_HOSTS`, or with no control key, never expires leads, even if an older saved setting is still stored. Turning publishing off with `DOORMAN_PUBLISH` keeps the published interval in force.
 
-Once an interval is published, the next daily maintenance run permanently deletes every resolved lead of that site whose `resolved_at` is at least that many days old. Open leads are never expired, and reopening a lead stops its clock. A lead can be resolved without ever being delivered by email or webhook, and resolving it does not forward it. After deletion its detail and export are gone from the server; only copies already sent by email or webhook, and backups, remain. Export or forward anything you need before you resolve it. Each run reports the number deleted per site, and a failure for one site does not stop the others or the rest of the cleanup.
+Once an interval is published, the next daily maintenance run permanently deletes every resolved lead of that site whose `resolved_at` is at least that many days old. Open leads are never expired, and reopening a lead stops its clock. A lead can be resolved without ever being delivered by email or webhook, and resolving it does not forward it. After deletion its detail and export are gone from the server; only copies already sent by email or webhook, and backups, remain. Export or forward anything you need before you resolve it. Restoring management reactivates any saved interval. Each run reports the number deleted per site. A failure for one site does not stop the others or the rest of the cleanup. The Node job reports `expiry_error` for a failed expiry and exits with a nonzero status.
 
 POST `/v1/console/refresh` with the target site and the standard published preview payload to refresh indexed public pages with no settings changes. Limited to once a minute per site. A manual scan preserves old pages on a partial crawl. Daily maintenance continues to reconcile the index.
 

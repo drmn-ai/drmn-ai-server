@@ -147,6 +147,7 @@ test('privacy controls default to off and daily expiry respects site, resolution
 	// Removing the site from management returns it to its deployment setting, where expiry is off.
 	await db.run('UPDATE leads SET resolved_at=? WHERE id=5',[old]);
 	await run({...env,DOORMAN_CONTROL_HOSTS:other.domain});
+	await run({...env,DOORMAN_CONTROL_KEY:'short'});
 	assert.deepEqual(await ids(),['2','3','4','5']);
 	await run({...env,DOORMAN_CONTROL_HOSTS:other.domain+','+SITE.domain});
 	assert.deepEqual(await ids(),['2','3','4']);
@@ -166,7 +167,36 @@ test('one site failing to expire leads does not stop the other sites or the dail
 	};
 	const report=await maintain(failing,[SITE,other],managedSites([SITE,other],env),async()=>null) as Record<string,Record<string,unknown>>;
 	assert.match(String(report[SITE.id].expiry_error),/expiry failed/);
+	assert.equal(report[SITE.id].pages,0);
 	assert.equal(report[other.id].expired,1);
 	assert.equal((await db.all('SELECT * FROM leads')).length,0);
 	assert.equal((await db.all("SELECT * FROM kv WHERE k='stale'")).length,0);
+});
+
+test('chat and voice reject missing or outdated agreement before issuing provider requests', async () => {
+	const { call, db, jobs } = await testApp({ env });
+	const origin = { Origin: SITE.origins[0] };
+	const chat = (notice_ack?: unknown) => call('POST', '/v1/chat', {
+		messages: [{ role: 'user', content: 'Hello' }], notice_ack,
+	}, origin);
+	const voice = (notice_ack?: unknown) => call('POST', '/v1/voice/session', { notice_ack }, origin);
+	const version = async () => /"noticeVersion":"([a-f0-9]{64})"/.exec(String((await call('GET', '/embed.js')).json.text))?.[1];
+	assert.equal(await version(), undefined);
+	// Simulate publication from a different instance, leaving this server's cache warm.
+	await db.run(`INSERT INTO doorman_settings(site,revision,changes,updated) VALUES (?,1,'{"require_ack":true,"privacy_notice":"First"}',1)`, [SITE.id]);
+	assert.equal((await chat()).status, 409);
+	assert.equal((await voice()).status, 409);
+	const first = await version();
+	assert.ok(first);
+	await db.run(`UPDATE doorman_settings SET revision=2, changes='{"require_ack":true,"privacy_notice":"Second"}' WHERE site=?`, [SITE.id]);
+	for (const stale of [first, true, '', null]) {
+		assert.equal((await voice(stale)).status, 409);
+		assert.equal((await chat(stale)).status, 409);
+	}
+	await Promise.all(jobs);
+	assert.equal((await db.all('SELECT * FROM doorman_daily')).length, 0);
+	const current = await version();
+	assert.ok(current && current !== first);
+	assert.equal((await chat(current)).status, 200);
+	assert.equal((await voice(current)).status, 200);
 });

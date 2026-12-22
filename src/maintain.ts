@@ -23,14 +23,14 @@ export async function maintain(db: Db, sites: SiteConfig[], managed: ReadonlySet
 				// Only explicitly published intervals can expire a resolved request.
 				// Check the current status and setting in the same statement.
 				result.expired = await db.run(`DELETE FROM leads AS l USING doorman_settings AS s
-					WHERE l.site=? AND s.site=l.site AND l.resolved_at>0
+					WHERE l.site=? AND s.site=l.site AND s.revision>0 AND l.resolved_at>0
 					AND l.resolved_at <= extract(epoch FROM now()) - 86400 *
 					CASE s.changes->'resolved_days'
 						WHEN '30'::jsonb THEN 30 WHEN '90'::jsonb THEN 90
 						WHEN '180'::jsonb THEN 180 WHEN '365'::jsonb THEN 365 END`, [site.id]);
-			} catch (e) {
+			} catch {
 				// One site's failure must not stop the other sites or the cleanup below.
-				result.expiry_error = String(e);
+				result.expiry_error = 'Lead expiry failed';
 			}
 		}
 		try {

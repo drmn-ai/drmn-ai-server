@@ -198,6 +198,7 @@ form svg { width: 18px; height: 18px; }
 					this.agree = button;
 					form.inert = true;
 					button.addEventListener( 'click', () => {
+						this.noticeAck = cfg.noticeVersion;
 						this.agree = null;
 						form.inert = false;
 						notice.remove();
@@ -536,6 +537,7 @@ form svg { width: 18px; height: 18px; }
 
 		async startCall( recap, muted ) {
 			if ( this.agree ) { this.agree.focus(); return; }
+			if ( this.resumeRow ) { this.resumeRow.remove(); this.resumeRow = null; }
 			const call = ( this.call = { nodes: [], playing: [], playAt: 0, provider: 'xai', pending: [], queued: [], cancelled: {} } );
 			call.recap = Array.isArray( recap ) ? recap : null;
 			setComposerCall( this.form, true );
@@ -563,7 +565,7 @@ form svg { width: 18px; height: 18px; }
 				this.setMuted( call, true );
 			}
 			try {
-				const res = await fetch( cfg.rest + 'voice/session', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' } );
+				const res = await fetch( cfg.rest + 'voice/session', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify( { notice_ack: this.noticeAck } ) } );
 				const data = await res.json();
 				if ( res.ok && data && data.provider === 'vapi' ) {
 					// The server has already created this call, so a visitor who leaves from here on still hangs it up.
@@ -1329,6 +1331,7 @@ form svg { width: 18px; height: 18px; }
 		/** The chat request, with the page's targets so the reply can show one of them. */
 		chatBody( messages ) {
 			const body = { messages: messages, conversation: this.chatId, page: location.href };
+			if ( this.noticeAck ) { body.notice_ack = this.noticeAck; }
 			const list = pageActions( document, location );
 			this.chatTargets = new Map( list.map( ( a ) => [ a.id, a ] ) );
 			if ( list.length ) {
@@ -1549,6 +1552,8 @@ form svg { width: 18px; height: 18px; }
 				return null;
 			}
 			this.keptAt = state.at;
+			this.pendingResume = null;
+			this.resumeRow = null;
 			this.log.replaceChildren();
 			state.lines.slice( -KEEP_LINES ).forEach( ( line ) => {
 				if ( ! line || typeof line !== 'object' ) {
@@ -1601,15 +1606,16 @@ form svg { width: 18px; height: 18px; }
 
 		/** Shows "Continue the call", which starts the call again on a tap, still muted if it was. */
 		offerResume( recap, muted ) {
+			if ( this.resumeRow ) { this.resumeRow.remove(); }
 			const row = document.createElement( 'div' );
+			this.resumeRow = row;
 			row.className = 'actions';
 			const button = document.createElement( 'button' );
 			button.type = 'button';
 			button.className = 'resume';
 			button.textContent = t.resume || 'Continue the call';
 			button.addEventListener( 'click', () => {
-				row.remove();
-				if ( ! this.call ) {
+				if ( ! this.call && this.resumeRow === row ) {
 					this.startCall( recap, muted );
 				}
 			} );
