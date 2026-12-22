@@ -290,6 +290,9 @@ test('sitemap parsing: long whitespace, brackets and CDATA, one home page, and l
 	await seed('fb', 'https://fb.test/old/');
 	await crawl(db, 'fb', 'https://fb.test/', redirectingGet({ 'https://fb.test/robots.txt': 'Sitemap: https://fb.test/posts.xml', 'https://fb.test/sitemap.xml': '<urlset><url><loc>https://fb.test/</loc></url></urlset>', 'https://fb.test/': HOME }, {}));
 	assert.equal(await count('fb'), 2);
+	// robots.txt itself times out: /sitemap.xml loads, but other sitemaps it may list are unknown.
+	await crawl(db, 'fb', 'https://fb.test/', async (url: string) => url.endsWith('/robots.txt') ? null : redirectingGet({ 'https://fb.test/sitemap.xml': '<urlset><url><loc>https://fb.test/</loc></url></urlset>', 'https://fb.test/': HOME }, {})(url));
+	assert.equal(await count('fb'), 2);
 	// More pages than the crawl reads: nothing is dropped.
 	const big: Record<string, string> = { 'https://big.test/': HOME };
 	const locs = Array.from({ length: 160 }, (_, i) => `https://big.test/p${i}/`);

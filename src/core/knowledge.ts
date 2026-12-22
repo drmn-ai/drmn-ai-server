@@ -355,6 +355,10 @@ async function robotsSitemaps(website: URL, get: typeof safeGet): Promise<{ root
 	const roots: string[] = [];
 	let truncated = false;
 	const robots = await getOnSite(new URL('/robots.txt', website).href, website, get, 200_000, 'text/plain');
+	// A robots.txt that could not be read may list sitemaps we never see: not the same as no file.
+	if (robots === null || robots.status === 429 || robots.status >= 500) {
+		truncated = true;
+	}
 	if (robots !== null && robots.status === 200) {
 		for (const m of robots.body.matchAll(/^\s*sitemap\s*:\s*(\S+)/gim)) {
 			const url = onSite(m[1], website);
