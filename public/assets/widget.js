@@ -364,7 +364,8 @@ form svg { width: 18px; height: 18px; }
 				|| typeof data.notice_version !== 'string' || ! /^[0-9a-f]{64}$/.test( data.notice_version ) ) {
 				return false;
 			}
-			this.showNotice( data.notice.trim().slice( 0, 300 ), true, data.notice_version );
+			// The server allows 300 characters counted as code points, so an emoji never cuts the end off.
+			this.showNotice( Array.from( data.notice.trim() ).slice( 0, 300 ).join( '' ), true, data.notice_version );
 			if ( this.agree ) {
 				this.agree.focus();
 			}
