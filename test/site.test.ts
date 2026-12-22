@@ -323,3 +323,31 @@ test('an older crawl never drops a page that a newer crawl stored while it ran',
 	await older;
 	assert.equal(await count(), 2);
 });
+
+test('a crawl paused in its sitemap read keeps pages a newer crawl stored, later or in the same second', async (t) => {
+	let clock = 1_800_000_000_000;
+	t.mock.method(Date, 'now', () => clock);
+	const { db } = await freshDb();
+	const urls = async (site: string) => (await db.all('SELECT url FROM pages WHERE site = ? ORDER BY url', [site])).map((r) => String(r.url));
+	for (const [site, step] of [['later', 3000], ['same', 0]] as const) {
+		const host = `https://${site}.test/`;
+		const before = { [host + 'sitemap.xml']: `<urlset><url><loc>${host}</loc></url></urlset>`, [host]: HOME, [host + 'new/']: SERVICES };
+		const after = { ...before, [host + 'sitemap.xml']: `<urlset><url><loc>${host}</loc></url><url><loc>${host}new/</loc></url></urlset>` };
+		// The older crawl starts, then waits while reading its sitemap.
+		let release = () => {};
+		const held = new Promise<void>((resolve) => { release = resolve; });
+		const plain = redirectingGet(before, {});
+		const older = crawl(db, site, host, async (url: string) => {
+			if (url === host + 'sitemap.xml') await held;
+			return plain(url);
+		});
+		await new Promise((resolve) => setImmediate(resolve));
+		clock += step; // 'later': the newer crawl runs seconds after; 'same': within the same second.
+		await crawl(db, site, host, redirectingGet(after, {}));
+		assert.deepEqual(await urls(site), [host, host + 'new/']);
+		clock += 2000;
+		release();
+		await older;
+		assert.deepEqual(await urls(site), [host, host + 'new/'], site);
+	}
+});
