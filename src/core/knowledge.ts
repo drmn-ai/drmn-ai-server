@@ -379,17 +379,26 @@ async function robotsSitemaps(website: URL, get: typeof safeGet): Promise<{ root
  */
 export async function readSitemap(website: string, get: typeof safeGet = safeGet): Promise<{ urls: string[]; complete: boolean }> {
 	const site = new URL(website);
-	const locs = (xml: string) => [...xml.matchAll(/<loc>\s*(?:<!\[CDATA\[)?\s*([^<\s\]]+)\s*(?:\]\]>)?\s*<\/loc>/gi)].map((m) => decodeEntities(m[1]));
+	// One lazy scan per entry, then trim and unwrap CDATA in code: no regex backtracking on long whitespace.
+	const locs = (xml: string) => [...xml.matchAll(/<loc>([\s\S]*?)<\/loc>/gi)].map((m) => {
+		const text = m[1].trim();
+		const cdata = /^<!\[CDATA\[([\s\S]*)\]\]>$/.exec(text);
+		return cdata ? cdata[1].trim() : decodeEntities(text);
+	}).filter((loc) => loc !== '' && !/\s/.test(loc));
 	const urls: string[] = [];
+	let missed = false;
 	const visit = (list: string[]) => {
 		for (const loc of list) {
 			const url = onSite(loc, site);
-			if (url !== null && !urls.includes(url) && urls.length < MAX_PAGES) {
-				urls.push(url);
+			if (url !== null && !urls.includes(url)) {
+				if (urls.length < MAX_PAGES) {
+					urls.push(url);
+				} else {
+					missed = true; // Pages past the cap are not read, so the list is not the whole site.
+				}
 			}
 		}
 	};
-	let missed = false;
 	/** Reads one sitemap or sitemap index. False when it did not load. */
 	const read = async (root: string): Promise<boolean> => {
 		const sitemap = await getOnSite(root, site, get, 2_000_000, 'application/xml');
@@ -416,7 +425,7 @@ export async function readSitemap(website: string, get: typeof safeGet = safeGet
 	let found = false;
 	const listed = await robotsSitemaps(site, get);
 	// Sitemaps past the cap are not read, so the list is not the whole site.
-	missed = listed.truncated;
+	missed ||= listed.truncated;
 	for (const root of listed.roots) {
 		if (await read(root)) {
 			found = true;
@@ -424,8 +433,8 @@ export async function readSitemap(website: string, get: typeof safeGet = safeGet
 			missed = true;
 		}
 	}
+	// Listed sitemaps that failed stay counted as missing, so a fallback does not make the list whole.
 	if (!found) {
-		missed = false;
 		for (const path of ['/sitemap.xml', '/sitemap_index.xml', '/wp-sitemap.xml']) {
 			if (await read(new URL(path, site).href)) {
 				found = true;
@@ -433,9 +442,13 @@ export async function readSitemap(website: string, get: typeof safeGet = safeGet
 			}
 		}
 	}
-	const home = website.replace(/\/$/, '');
-	if (!urls.some((u) => u.replace(/\/$/, '') === home)) {
+	// The home page once, whether the sitemap writes it with or without "www." or a trailing slash.
+	const key = (u: string) => u.replace(/^https?:\/\/(www\.)?/i, '').replace(/\/$/, '').toLowerCase();
+	if (!urls.some((u) => key(u) === key(website))) {
 		urls.unshift(website);
+	}
+	if (urls.length > MAX_PAGES) {
+		missed = true;
 	}
 	return { urls: urls.slice(0, MAX_PAGES), complete: found && !missed };
 }
@@ -451,6 +464,7 @@ export async function crawl(db: Db, site: string, website: string, get: typeof s
 	const home = new URL(website);
 	const sitemap = await readSitemap(website, get);
 	const urls = sitemap.urls.filter((url) => !skip.has(pagePath(url)));
+	const started = now();
 	const failed: string[] = [];
 	const kept: string[] = [];
 	const queue = [...urls];
@@ -485,7 +499,8 @@ export async function crawl(db: Db, site: string, website: string, get: typeof s
 		const known = await db.all('SELECT url FROM pages WHERE site = ?', [site]);
 		for (const row of known) {
 			if (!kept.includes(String(row.url)) && !failed.includes(String(row.url))) {
-				await db.run('DELETE FROM pages WHERE site = ? AND url = ?', [site, String(row.url)]);
+				// A page written after this crawl began came from a newer crawl, which may list it.
+				await db.run('DELETE FROM pages WHERE site = ? AND url = ? AND fetched_at <= ?', [site, String(row.url), started]);
 			}
 		}
 	}

@@ -274,3 +274,28 @@ test('a page that redirects to a skipped page is left out, and more than five ro
 	// Five sitemaps are read; the page from the sixth stays.
 	assert.equal(await count('many'), 7); // the home page, five read, and the sixth's page kept
 });
+
+test('sitemap parsing: long whitespace, brackets and CDATA, one home page, and limits and failed listed sitemaps stop pruning', async () => {
+	const t = Date.now();
+	const slow = { 'https://p.test/sitemap.xml': '<urlset><url><loc>' + ' '.repeat(64000) + '</loc></url></urlset>' };
+	assert.deepEqual(await sitemapUrls('https://p.test/', redirectingGet(slow, {})), ['https://p.test/']);
+	assert.ok(Date.now() - t < 1000);
+	const odd = { 'https://p.test/sitemap.xml': '<urlset><url><loc> https://p.test/products?filter[color]=red </loc></url><url><loc><![CDATA[https://p.test/a?x=1&y=2]]></loc></url><url><loc>https://www.p.test/</loc></url></urlset>' };
+	assert.deepEqual(await sitemapUrls('https://p.test/', redirectingGet(odd, {})), ['https://p.test/products?filter[color]=red', 'https://p.test/a?x=1&y=2', 'https://www.p.test/']);
+
+	const { db } = await freshDb();
+	const count = async (site: string) => (await db.all('SELECT count(*)::int AS n FROM pages WHERE site = ?', [site]))[0].n;
+	const seed = (site: string, url: string) => db.run('INSERT INTO pages(site,url,title,description,body,lang,fetched_at) VALUES (?,?,?,?,?,?,?)', [site, url, 'Old', '', 'Old page', 'en', 0]);
+	// robots.txt lists a sitemap that fails; /sitemap.xml loads but does not make the list whole.
+	await seed('fb', 'https://fb.test/old/');
+	await crawl(db, 'fb', 'https://fb.test/', redirectingGet({ 'https://fb.test/robots.txt': 'Sitemap: https://fb.test/posts.xml', 'https://fb.test/sitemap.xml': '<urlset><url><loc>https://fb.test/</loc></url></urlset>', 'https://fb.test/': HOME }, {}));
+	assert.equal(await count('fb'), 2);
+	// More pages than the crawl reads: nothing is dropped.
+	const big: Record<string, string> = { 'https://big.test/': HOME };
+	const locs = Array.from({ length: 160 }, (_, i) => `https://big.test/p${i}/`);
+	big['https://big.test/sitemap.xml'] = '<urlset>' + locs.map((l) => `<url><loc>${l}</loc></url>`).join('') + '</urlset>';
+	for (const l of locs) big[l] = SERVICES;
+	await seed('big', 'https://big.test/p159/');
+	await crawl(db, 'big', 'https://big.test/', redirectingGet(big, {}));
+	assert.equal(await count('big'), 151); // the home page, 149 read, and the old page kept
+});
