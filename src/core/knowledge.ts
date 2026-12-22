@@ -402,7 +402,7 @@ export async function readSitemap(website: string, get: typeof safeGet = safeGet
 			for (const child of children.slice(0, 20)) {
 				const address = onSite(child, site);
 				const sub = address === null ? null : await getOnSite(address, site, get, 2_000_000, 'application/xml');
-				if (sub !== null && sub.status === 200) {
+				if (sub !== null && sub.status === 200 && /<urlset\b/i.test(sub.body)) {
 					visit(locs(sub.body));
 				} else if (address !== null) {
 					missed = true;

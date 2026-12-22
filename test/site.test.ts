@@ -246,6 +246,9 @@ test('every sitemap robots.txt lists is read, and a child sitemap that fails to 
 	};
 	await crawl(db, 'two', 'https://two.test/', redirectingGet(index, {}));
 	assert.equal(await count(), 3);
+	// A child sitemap that answers with an error page instead of a sitemap.
+	await crawl(db, 'two', 'https://two.test/', redirectingGet({ ...index, 'https://two.test/post-sitemap.xml': '<html><body>Down for maintenance</body></html>' }, {}));
+	assert.equal(await count(), 3);
 });
 
 test('a page that redirects to a skipped page is left out, and more than five robots.txt sitemaps turn pruning off', async () => {
