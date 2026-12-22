@@ -107,6 +107,8 @@ export interface SiteConfig {
 	 * Set enabled to false to keep the assistant information-only.
 	 */
 	leads: LeadConfig;
+	/** Optional controls published by the managed site owner. */
+	privacy?: { resolved_days: number; privacy_notice: string; require_ack: boolean };
 	/**
 	 * Guest order lookup in website chat. Off until `url` names the site's order service, which
 	 * gets the order number and email signed with the secret in `secret_env`. See src/orders.ts.
@@ -232,6 +234,14 @@ export function sitesFromEnv(raw: string | undefined, allowHttp = localHttpAllow
 		}
 	}
 	return sites;
+}
+
+/**
+ * The sites as the Node server serves them: with DOORMAN_DOMAIN set, the first site answers on that
+ * host as well. `npm run maintain` uses the same list, so it sees the same managed sites.
+ */
+export function withServedDomain(sites: SiteConfig[], domain = ''): SiteConfig[] {
+	return domain === '' ? sites : sites.map((s, i) => (i === 0 ? { ...s, domain, origins: [...s.origins, `https://${domain}`] } : s));
 }
 
 /** True only for a local run: DOORMAN_ALLOW_PRIVATE=1 also lets the crawler fetch http:// pages. */

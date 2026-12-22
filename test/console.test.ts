@@ -120,3 +120,100 @@ test('only an owner can refresh the configured public site, without deleting old
 	assert.equal((await call('POST',path,data,headers)).status,429);
 	assert.equal((await db.all('SELECT * FROM doorman_settings')).length,0);
 });
+
+test('privacy controls default to off and daily expiry respects site, resolution time and reopening',async()=>{
+	const {maintain}=await import('../src/maintain.ts');
+	const {managedSites}=await import('../src/console.ts');
+	const {call,app,db}=await testApp({sites:[SITE,other],env});
+	const save=(changes:object,revision=0)=>call('POST','/v1/console',{changes,revision},{Authorization:'Bearer '+key});
+	for(const changes of [{resolved_days:-1},{resolved_days:1},{resolved_days:'30'},{require_ack:true},{privacy_notice:'a'.repeat(301)}])
+		assert.equal((await save(changes)).status,400);
+	const now=Math.floor(Date.now()/1000);
+	const old=now-86400*31;
+	for (const [id,site,resolved] of [[1,SITE.id,old],[2,other.id,old],[3,SITE.id,now],[4,SITE.id,0],[5,SITE.id,old]] as const)
+		await db.run("INSERT INTO leads(id,site,email,summary,channel,created_at,resolved_at) VALUES (?,?,'a@example.test','visit','web',?,?)",[id,site,old,resolved]);
+	const run=(e:Record<string,string>=env)=>maintain(db,[SITE,other],managedSites([SITE,other],e),async()=>null);
+	const ids=async()=>(await db.all("SELECT id::text AS key FROM leads ORDER BY id")).map(r=>r.key);
+	await run();
+	assert.deepEqual(await ids(),['1','2','3','4','5']);
+	assert.equal((await save({privacy_notice:'Use of sample chat',require_ack:true,resolved_days:30})).status,200);
+	const embed=async(host:string)=>(await app.fetch(new Request('https://'+host+'/embed.js',{headers:{Host:host}}))).text();
+	assert.match(await embed(SITE.domain),/Use of sample chat/);
+	assert.doesNotMatch(await embed(other.domain),/Use of sample chat/);
+	assert.equal((await save({privacy_notice:''},1)).status,400);
+	await db.run('UPDATE leads SET resolved_at=0 WHERE id=5');
+	await run();
+	assert.deepEqual(await ids(),['2','3','4','5']);
+	// Removing the site from management returns it to its deployment setting, where expiry is off.
+	await db.run('UPDATE leads SET resolved_at=? WHERE id=5',[old]);
+	await run({...env,DOORMAN_CONTROL_HOSTS:other.domain});
+	await run({...env,DOORMAN_CONTROL_KEY:'short'});
+	assert.deepEqual(await ids(),['2','3','4','5']);
+	await run({...env,DOORMAN_CONTROL_HOSTS:other.domain+','+SITE.domain});
+	assert.deepEqual(await ids(),['2','3','4']);
+});
+
+test('one site failing to expire leads does not stop the other sites or the daily cleanup',async()=>{
+	const {maintain}=await import('../src/maintain.ts');
+	const {managedSites}=await import('../src/console.ts');
+	const {db}=await testApp({sites:[SITE,other],env});
+	const now=Math.floor(Date.now()/1000);
+	await db.run("INSERT INTO doorman_settings(site,revision,changes,updated) VALUES (?,1,'{\"resolved_days\":30}'::jsonb,?)",[other.id,now]);
+	await db.run("INSERT INTO leads(site,email,summary,channel,created_at,resolved_at) VALUES (?,'a@example.test','visit','web',?,?)",[other.id,now-86400*40,now-86400*31]);
+	await db.run("INSERT INTO kv(k,v,expires) VALUES ('stale','1'::jsonb,?)",[now-10]);
+	const failing={
+		run:(sql:string,params?:(string|number|null)[])=>sql.includes('DELETE FROM leads')&&params?.[0]===SITE.id?Promise.reject(new Error('expiry failed')):db.run(sql,params),
+		all:(sql:string,params?:(string|number|null)[])=>db.all(sql,params),
+	};
+	const report=await maintain(failing,[SITE,other],managedSites([SITE,other],env),async()=>null) as Record<string,Record<string,unknown>>;
+	assert.match(String(report[SITE.id].expiry_error),/expiry failed/);
+	assert.equal(report[SITE.id].pages,0);
+	assert.equal(report[other.id].expired,1);
+	assert.equal((await db.all('SELECT * FROM leads')).length,0);
+	assert.equal((await db.all("SELECT * FROM kv WHERE k='stale'")).length,0);
+});
+
+test('chat and voice reject missing or outdated agreement before issuing provider requests', async () => {
+	const { call, db, jobs } = await testApp({ env });
+	const origin = { Origin: SITE.origins[0] };
+	const chat = (notice_ack?: unknown) => call('POST', '/v1/chat', {
+		messages: [{ role: 'user', content: 'Hello' }], notice_ack,
+	}, origin);
+	const voice = (notice_ack?: unknown) => call('POST', '/v1/voice/session', { notice_ack }, origin);
+	const version = async () => /"noticeVersion":"([a-f0-9]{64})"/.exec(String((await call('GET', '/embed.js')).json.text))?.[1];
+	assert.equal(await version(), undefined);
+	// Simulate publication from a different instance, leaving this server's cache warm.
+	await db.run(`INSERT INTO doorman_settings(site,revision,changes,updated) VALUES (?,1,'{"require_ack":true,"privacy_notice":"First"}',1)`, [SITE.id]);
+	assert.equal((await chat()).status, 409);
+	assert.equal((await voice()).status, 409);
+	const first = await version();
+	assert.ok(first);
+	await db.run(`UPDATE doorman_settings SET revision=2, changes='{"require_ack":true,"privacy_notice":"Second"}' WHERE site=?`, [SITE.id]);
+	for (const stale of [first, true, '', null]) {
+		assert.equal((await voice(stale)).status, 409);
+		assert.equal((await chat(stale)).status, 409);
+	}
+	await Promise.all(jobs);
+	assert.equal((await db.all('SELECT * FROM doorman_daily')).length, 0);
+	const current = await version();
+	assert.ok(current && current !== first);
+	assert.equal((await chat(current)).status, 200);
+	assert.equal((await voice(current)).status, 200);
+});
+
+test('every managed site expires its leads before any site is crawled', async () => {
+	const { maintain } = await import('../src/maintain.ts');
+	const { managedSites } = await import('../src/console.ts');
+	const { db } = await testApp({ sites: [SITE, other], env });
+	const now = Math.floor(Date.now() / 1000);
+	await db.run(`INSERT INTO doorman_settings(site,revision,changes,updated) VALUES (?,1,'{"resolved_days":30}'::jsonb,?)`, [other.id, now]);
+	await db.run("INSERT INTO leads(site,email,summary,channel,created_at,resolved_at) VALUES (?,'a@example.test','visit','web',?,?)", [other.id, now - 86400 * 40, now - 86400 * 31]);
+	const left: number[] = [];
+	// The first site's crawl sees the later site's expiry already done.
+	await maintain(db, [SITE, other], managedSites([SITE, other], env), async () => {
+		left.push((await db.all('SELECT * FROM leads')).length);
+		return null;
+	});
+	assert.ok(left.length > 0);
+	assert.ok(left.every((n) => n === 0));
+});

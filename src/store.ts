@@ -14,6 +14,12 @@ export interface Db {
 	 */
 	run(sql: string, params?: Param[]): Promise<number>;
 	all(sql: string, params?: Param[]): Promise<Row[]>;
+	/**
+	 * Runs `fn` in one transaction that first takes a transaction-level advisory lock on `key`, so
+	 * concurrent callers run one at a time. The lock ends with the transaction, which keeps it safe
+	 * behind a transaction pooler. A Db without it runs `fn` directly.
+	 */
+	locked?<T>(key: number, fn: (db: Db) => Promise<T>): Promise<T>;
 }
 
 export interface Cache {
@@ -72,6 +78,15 @@ export const SCHEMA = [
 		page_url text NOT NULL DEFAULT '', channel text NOT NULL,
 		delivered smallint NOT NULL DEFAULT 0, created_at bigint NOT NULL)`,
 	`CREATE INDEX IF NOT EXISTS leads_site ON leads (site, created_at)`,
+	// Existing saved leads start open, including leads already forwarded by email.
+	`DO $$ BEGIN
+		IF (SELECT count(*) FROM pg_attribute WHERE attrelid='leads'::regclass
+			AND attname IN ('resolved_at','inbox_version') AND NOT attisdropped) < 2 THEN
+			ALTER TABLE leads ADD COLUMN IF NOT EXISTS resolved_at bigint NOT NULL DEFAULT 0,
+				ADD COLUMN IF NOT EXISTS inbox_version integer NOT NULL DEFAULT 0;
+		END IF;
+	END $$`,
+	`CREATE INDEX IF NOT EXISTS leads_open ON leads (site, created_at, id) WHERE resolved_at=0`,
 ];
 
 type Sql = ReturnType<typeof postgres>;
@@ -125,6 +140,13 @@ export class PgDb implements Db {
 		const rows = await this.sql.unsafe(placeholders(sql), params as never[]);
 		return rows as unknown as Row[];
 	}
+
+	async locked<T>(key: number, fn: (db: Db) => Promise<T>): Promise<T> {
+		return (await this.sql.begin(async (tx) => {
+			await tx.unsafe('SELECT pg_advisory_xact_lock($1)', [key]);
+			return fn(new PgDb(tx as unknown as Sql));
+		})) as T;
+	}
 }
 
 export class DbCache implements Cache {
@@ -166,10 +188,21 @@ export class DbCache implements Cache {
 	}
 }
 
+/** Fixed advisory lock key for schema changes. */
+const MIGRATE_LOCK = 0x646f6f72;
+
+/**
+ * Creates or updates the tables. Instances that start together take turns, because two sessions
+ * running the same `IF NOT EXISTS` statement at once can both pass the check and one then fails.
+ */
 export async function migrate(db: Db): Promise<void> {
-	for (const statement of SCHEMA) {
-		await db.run(statement);
-	}
+	const run = async (d: Db) => {
+		for (const statement of SCHEMA) {
+			// Preserve DDL errors, including a unique violation that run() would translate to 0.
+			await d.all(statement);
+		}
+	};
+	await (db.locked ? db.locked(MIGRATE_LOCK, run) : run(db));
 }
 
 export function now(): number {

@@ -100,7 +100,8 @@ header button { background: transparent; color: #fff; font-size: 22px; line-heig
 .card:hover b, .card:focus-visible b { text-decoration: underline; }
 .card:focus-visible { outline: 2px solid var(--fd); outline-offset: 2px; }
 .actions { align-self: flex-start; }
-.actions button.resume { background: var(--fd); color: #fff; border-radius: 999px; padding: 8px 14px; font-weight: 600; }
+.actions button.cart:disabled { cursor: default; opacity: .6; }
+.actions button.cart, .actions button.resume { background: var(--fd); color: #fff; border-radius: 999px; padding: 8px 14px; font-weight: 600; }
 .actions a.book { display: inline-block; background: var(--fd); color: #fff; border-radius: 999px; padding: 8px 14px; font-weight: 600; text-decoration: none; }
 .reqform { align-self: stretch; background: #fff; border: 1px solid #e5e7eb; border-radius: 14px; padding: 12px; display: flex; flex-direction: column; gap: 8px; }
 .reqform label { display: flex; flex-direction: column; gap: 3px; font-size: 13px; color: #374151; }
@@ -116,8 +117,16 @@ textarea { flex: 1; resize: none; border: 1px solid #d1d5db; border-radius: 12px
 	font: inherit; color: inherit; background: #fff; max-height: 110px; min-height: 40px; }
 form button { height: 40px; padding: 0 14px; border-radius: 12px; background: var(--fd); color: #fff; font-weight: 600; }
 form button.ghost { background: #f3f4f6; color: #111827; display: inline-flex; align-items: center; gap: 6px; }
-form button.live { background: #b91c1c; color: #fff; }
+form.in-call, form:has(.mute:not([hidden])) { flex-wrap: wrap; }
+form.in-call textarea, form:has(.mute:not([hidden])) textarea { flex-basis: 100%; min-width: 0; }
+form.in-call button, form:has(.mute:not([hidden])) button { flex: none; }
+form button[hidden] { display: none; }
+form button.live, form button.muted { background: #b91c1c; color: #fff; }
 form button:disabled { opacity: .55; cursor: default; }
+.privacy { margin: 0; padding: 10px 14px; border-top: 1px solid #dbe2eb; color: #334155; background: #f4f7fa; font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; max-height: 42%; overflow: auto; flex-shrink: 0; }
+.privacy p { margin: 0; white-space: pre-line; }
+.privacy button { margin-top: 8px; min-height: 40px; padding: 7px 15px; background: var(--fd); color: #fff; border-radius: 8px; }
+form[inert] { opacity: .55; }
 form svg { width: 18px; height: 18px; }
 @media (max-width: 520px) {
 	:host(.middle-right), :host(.middle-left) { top: auto; bottom: 20px; transform: none; }
@@ -154,6 +163,7 @@ form svg { width: 18px; height: 18px; }
 		<form>
 			${ cfg.chat ? `<textarea rows="1" maxlength="2000" aria-label="${ esc( t.input ) }" placeholder="${ esc( t.input ) }"></textarea>` : '' }
 			${ cfg.voice ? `<button type="button" class="ghost talk">${ icon.mic }<span>${ esc( t.talk ) }</span></button>` : '' }
+			${ cfg.voice ? `<button type="button" class="ghost mute" aria-pressed="false" hidden>${ esc( t.mute || 'Mute' ) }</button>` : '' }
 			${ cfg.chat ? `<button type="submit">${ esc( t.send ) }</button>` : '' }
 		</form>
 	</section>
@@ -162,6 +172,8 @@ form svg { width: 18px; height: 18px; }
 </div>`;
 			this.wrap = root.querySelector( '.wrap' );
 			this.log = root.querySelector( '.log' );
+			this.form = root.querySelector( 'form' );
+			this.mute = root.querySelector( '.mute' );
 			this.input = root.querySelector( 'textarea' );
 			this.talk = root.querySelector( '.talk' );
 			this.history = [];
@@ -169,6 +181,38 @@ form svg { width: 18px; height: 18px; }
 			this.call = null;
 			this.shown = new Map();
 			this.chatTargets = new Map();
+
+			// Agreement belongs to this instance only. Do not persist it or auto-send a queued question.
+			if ( cfg.privacyNotice ) {
+				const form = this.form;
+				const notice = document.createElement( 'div' );
+				notice.className = 'privacy';
+				const copy = document.createElement( 'p' );
+				copy.textContent = cfg.privacyNotice;
+				notice.appendChild( copy );
+				form.before( notice );
+				if ( cfg.requireAck ) {
+					const button = document.createElement( 'button' );
+					button.type = 'button';
+					button.textContent = t.agree || 'I agree';
+					this.agree = button;
+					form.inert = true;
+					button.addEventListener( 'click', () => {
+						this.noticeAck = cfg.noticeVersion;
+						this.agree = null;
+						form.inert = false;
+						notice.remove();
+						( this.input || this.talk ).focus();
+						// A call that was on before this page waits for an explicit tap, never starts by itself here.
+						const resume = this.pendingResume;
+						this.pendingResume = null;
+						if ( resume && ! this.call ) {
+							this.offerResume( resume.recap, resume.muted );
+						}
+					} );
+					notice.appendChild( button );
+				}
+			}
 
 			const launch = root.querySelector( '.launch' );
 			const toggle = ( open ) => {
@@ -179,13 +223,19 @@ form svg { width: 18px; height: 18px; }
 					if ( ! this.log.children.length ) {
 						this.add( 'bot', t.greeting );
 					}
-					( this.input || this.talk ).focus();
+					( this.agree || this.input || this.talk ).focus();
 				} else {
 					// Closing the panel (the button, the close mark or Escape) cancels a page the doorman was about to open.
 					clearTimeout( this.opening );
 					this.opening = null;
 					if ( this.call ) {
 						this.endCall();
+					}
+					// Closing also drops a call waiting to continue, so the next page never starts it unseen.
+					this.pendingResume = null;
+					if ( this.resumeRow ) {
+						this.resumeRow.remove();
+						this.resumeRow = null;
 					}
 				}
 			};
@@ -194,7 +244,7 @@ form svg { width: 18px; height: 18px; }
 			root.addEventListener( 'keydown', ( e ) => {
 				if ( e.key === 'Escape' ) { toggle( false ); launch.focus(); }
 			} );
-			root.querySelector( 'form' ).addEventListener( 'submit', ( e ) => { e.preventDefault(); this.send(); } );
+			this.form.addEventListener( 'submit', ( e ) => { e.preventDefault(); this.send(); } );
 			if ( this.input ) {
 				this.input.addEventListener( 'keydown', ( e ) => {
 					if ( e.key === 'Enter' && ! e.shiftKey && ! e.isComposing ) { e.preventDefault(); this.send(); }
@@ -207,6 +257,7 @@ form svg { width: 18px; height: 18px; }
 				} );
 			}
 			if ( this.talk ) {
+				this.mute.addEventListener( 'click', () => this.toggleMute() );
 				this.talk.addEventListener( 'click', () => ( this.call ? this.endCall() : this.startCall() ) );
 			}
 
@@ -255,7 +306,7 @@ form svg { width: 18px; height: 18px; }
 				this.opening = null;
 				const back = this.restore();
 				if ( back && back.call && cfg.voice && ! this.call ) {
-					this.resumeCall( back.call );
+					this.resumeCall( back.call, back.muted );
 				}
 			} );
 			const arrival = fromHash( location.hash );
@@ -263,7 +314,7 @@ form svg { width: 18px; height: 18px; }
 				toggle( true );
 			}
 			if ( kept && kept.call && cfg.voice ) {
-				this.resumeCall( kept.call );
+				this.resumeCall( kept.call, kept.muted );
 			}
 			if ( null !== arrival ) {
 				toggle( true );
@@ -311,6 +362,13 @@ form svg { width: 18px; height: 18px; }
 			if ( ! text || ! this.input || this.busy ) {
 				return;
 			}
+			if ( this.agree ) {
+				// Not asked yet: the same link works once the visitor agrees, or Send does, since the question
+				// waits in the box. Agreeing never sends it by itself.
+				this.input.value = text;
+				this.agree.focus();
+				return;
+			}
 			this.asked = this.asked || new Set();
 			if ( this.asked.has( text ) ) {
 				return; // The same button clicked again: the answer is already in the chat.
@@ -336,6 +394,7 @@ form svg { width: 18px; height: 18px; }
 		// ------------------------------------------------------------ chat
 
 		async send() {
+			if ( this.agree ) { this.agree.focus(); return; }
 			const text = this.input ? this.input.value.trim() : '';
 			if ( ! text || this.busy ) {
 				return;
@@ -381,6 +440,7 @@ form svg { width: 18px; height: 18px; }
 		}
 
 		async postMessages( messages ) {
+			if ( this.agree ) { this.agree.focus(); return; }
 			if ( this.busy || ! cfg.chat || ! messages.length ) {
 				return;
 			}
@@ -407,6 +467,8 @@ form svg { width: 18px; height: 18px; }
 					data.actions.forEach( ( action ) => {
 						if ( action && action.type === 'show' && typeof action.target === 'string' ) {
 							this.show( action.target, offered );
+						} else if ( cfg.cart && action && action.type === 'add_to_cart' ) {
+							this.cartButton( action );
 						}
 					} );
 				}
@@ -428,11 +490,63 @@ form svg { width: 18px; height: 18px; }
 			this.log.scrollTop = this.log.scrollHeight;
 		}
 
+		cartButton( action ) {
+			const body = cartPayload( action );
+			if ( ! body || ! sameOrigin( cfg.rest, location.origin ) ) {
+				return;
+			}
+			const row = document.createElement( 'div' );
+			row.className = 'actions';
+			const button = document.createElement( 'button' );
+			button.type = 'button';
+			button.className = 'cart';
+			button.textContent = action.label || t.addToCart || 'Add to cart';
+			button.addEventListener( 'click', async () => {
+				if ( button.disabled || this.agree ) {
+					return;
+				}
+				button.disabled = true;
+				const headers = { 'Content-Type': 'application/json' };
+				if ( cfg.nonce ) {
+					headers[ 'X-WP-Nonce' ] = cfg.nonce;
+				}
+				try {
+					const response = await fetch( cfg.rest + 'cart/add', {
+						method: 'POST', headers, credentials: 'same-origin', redirect: 'error', body: JSON.stringify( body ),
+					} );
+					const result = await response.json();
+					if ( response.ok ) {
+						this.add( 'note', result.message || t.added || 'Added to your cart.' );
+						return;
+					}
+					// Offer the shop's own fallback only if WooCommerce did not process this request.
+					if ( result.code === 'cart_unavailable' && sameOrigin( result.url, location.origin ) ) {
+						const link = document.createElement( 'a' );
+						link.href = result.url;
+						link.textContent = button.textContent;
+						link.className = 'book';
+						button.replaceWith( link );
+						return;
+					}
+					this.add( 'note', result.message || t.error );
+				} catch ( err ) {
+					this.add( 'note', t.error );
+				}
+				button.disabled = false;
+			} );
+			row.appendChild( button );
+			this.log.appendChild( row );
+			this.log.scrollTop = this.log.scrollHeight;
+		}
+
 		// ------------------------------------------------------------ voice
 
-		async startCall( recap ) {
+		async startCall( recap, muted ) {
+			if ( this.agree ) { this.agree.focus(); return; }
+			if ( this.resumeRow ) { this.resumeRow.remove(); this.resumeRow = null; }
 			const call = ( this.call = { nodes: [], playing: [], playAt: 0, provider: 'xai', pending: [], queued: [], cancelled: {} } );
 			call.recap = Array.isArray( recap ) ? recap : null;
+			setComposerCall( this.form, true );
 			this.talk.classList.add( 'live' );
 			this.talk.querySelector( 'span' ).textContent = t.stop;
 			const status = this.add( 'note', t.connecting );
@@ -451,8 +565,13 @@ form svg { width: 18px; height: 18px; }
 				this.dropCall( call );
 				return;
 			}
+			this.mute.hidden = false;
+			// A call muted on the last page stays muted here: no audio until the visitor unmutes.
+			if ( muted === true ) {
+				this.setMuted( call, true );
+			}
 			try {
-				const res = await fetch( cfg.rest + 'voice/session', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' } );
+				const res = await fetch( cfg.rest + 'voice/session', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify( { notice_ack: this.noticeAck } ) } );
 				const data = await res.json();
 				if ( res.ok && data && data.provider === 'vapi' ) {
 					// The server has already created this call, so a visitor who leaves from here on still hangs it up.
@@ -545,7 +664,7 @@ form svg { width: 18px; height: 18px; }
 		sendVoiceText( call, text ) {
 			if ( call.provider === 'vapi' ) {
 				this.stopPlayback( call );
-				call.lastTyped = text;
+				call.typed.push( text.trim() );
 				call.ws.send( JSON.stringify( { type: 'add-message', message: { role: 'user', content: text }, triggerResponseEnabled: true } ) );
 				return;
 			}
@@ -924,6 +1043,26 @@ form svg { width: 18px; height: 18px; }
 			ws.onclose = () => { if ( this.call === call ) { this.endCall(); } };
 		}
 
+		toggleMute() {
+			const call = this.call;
+			if ( ! call || ! call.stream ) {
+				return;
+			}
+			this.setMuted( call, ! call.muted );
+		}
+
+		setMuted( call, muted ) {
+			call.muted = muted;
+			// Disable the WebRTC track too. Drop buffered speech if setup is still pending.
+			call.stream.getAudioTracks().forEach( ( track ) => { track.enabled = ! call.muted; } );
+			if ( call.muted ) {
+				call.pending.length = 0;
+			}
+			this.mute.classList.toggle( 'muted', call.muted );
+			this.mute.setAttribute( 'aria-pressed', String( call.muted ) );
+			this.mute.textContent = call.muted ? ( t.unmute || 'Unmute' ) : ( t.mute || 'Mute' );
+		}
+
 		// Vapi has already configured the assistant on the server. The socket is for this call only.
 		openVapi( call, data, status ) {
 			if ( ! VAPI_URL.test( data.url ) || data.sample_rate !== RATE ) {
@@ -932,6 +1071,7 @@ form svg { width: 18px; height: 18px; }
 			}
 			const ws = ( call.ws = new WebSocket( data.url ) );
 			ws.binaryType = 'arraybuffer';
+			call.typed = [];
 			call.startup = setTimeout( () => {
 				if ( this.call === call ) { status.textContent = t.error; this.endCall( true ); }
 			}, 20000 );
@@ -959,12 +1099,19 @@ form svg { width: 18px; height: 18px; }
 				if ( msg.type === 'user-interrupted' || ( msg.type === 'speech-update' && msg.role === 'user' && msg.status === 'started' ) ) {
 					this.stopPlayback( call );
 				} else if ( msg.type === 'transcript' && msg.transcriptType === 'final' && typeof msg.transcript === 'string' && msg.transcript.trim() ) {
-					if ( msg.role === 'assistant' ) { this.add( 'bot', msg.transcript ); }
-					if ( msg.role === 'user' && call.lastTyped !== msg.transcript ) {
-						this.add( 'me', msg.transcript ).dataset.spoken = '1';
+					// Typed turns were already added to the log, even if queued while connecting.
+					if ( msg.role === 'assistant' ) {
+						call.typed = [];
+						this.add( 'bot', msg.transcript );
+					} else if ( msg.role === 'user' ) {
+						if ( call.typed[ 0 ] === msg.transcript.trim() ) {
+							call.typed.shift();
+						} else {
+							this.add( 'me', msg.transcript ).dataset.spoken = '1';
+						}
 					}
-					call.lastTyped = '';
-				} else if ( msg.type === 'hang' || ( msg.type === 'status-update' && msg.status === 'ended' ) ) {
+				// As in Playground, a "hang" reports a delayed response, not a disconnect.
+				} else if ( msg.type === 'status-update' && msg.status === 'ended' ) {
 					this.endCall();
 				} else if ( msg.type === 'error' ) {
 					status.textContent = t.error;
@@ -978,7 +1125,13 @@ form svg { width: 18px; height: 18px; }
 		attachMic( call, onAudio ) {
 			const source = call.ctx.createMediaStreamSource( call.stream );
 			const mic = new AudioWorkletNode( call.ctx, 'doorman-ai-mic' );
-			mic.port.onmessage = ( e ) => onAudio( e.data );
+			mic.port.onmessage = ( e ) => {
+				if ( this.call === call ) {
+					// Muted, the provider still hears silence, so its voice detection ends the visitor's turn.
+					// The zero-filled frames carry nothing from the microphone.
+					onAudio( call.muted ? new ArrayBuffer( e.data.byteLength ) : e.data );
+				}
+			};
 			source.connect( mic );
 			call.nodes.push( source, mic );
 		}
@@ -1186,6 +1339,7 @@ form svg { width: 18px; height: 18px; }
 		/** The chat request, with the page's targets so the reply can show one of them. */
 		chatBody( messages ) {
 			const body = { messages: messages, conversation: this.chatId, page: location.href };
+			if ( this.noticeAck ) { body.notice_ack = this.noticeAck; }
 			const list = pageActions( document, location );
 			this.chatTargets = new Map( list.map( ( a ) => [ a.id, a ] ) );
 			if ( list.length ) {
@@ -1378,7 +1532,9 @@ form svg { width: 18px; height: 18px; }
 				lines: lines.slice( -KEEP_LINES ),
 				open: this.wrap.classList.contains( 'open' ),
 				// Only a call whose provider is known can be resumed, and never a Vapi call, which starts fresh.
-				call: !! this.call && this.call.resolved === true && this.call.provider !== 'vapi',
+				// A continuation still waiting for agreement or a tap carries on to the next page too.
+				call: ( !! this.call && this.call.resolved === true && this.call.provider !== 'vapi' ) || ( ! this.call && ( !! this.pendingResume || !! this.resumeRow ) ),
+				muted: this.call ? this.call.muted === true : !! ( this.pendingResume ? this.pendingResume.muted : this.resumeMuted ),
 			};
 			try {
 				sessionStorage.setItem( KEEP_KEY, JSON.stringify( state ) );
@@ -1405,6 +1561,8 @@ form svg { width: 18px; height: 18px; }
 				return null;
 			}
 			this.keptAt = state.at;
+			this.pendingResume = null;
+			this.resumeRow = null;
 			this.log.replaceChildren();
 			state.lines.slice( -KEEP_LINES ).forEach( ( line ) => {
 				if ( ! line || typeof line !== 'object' ) {
@@ -1428,14 +1586,20 @@ form svg { width: 18px; height: 18px; }
 			if ( typeof state.id === 'string' && /^[0-9a-f-]{16,64}$/i.test( state.id ) ) {
 				this.chatId = state.id;
 			}
-			return { open: state.open === true, call: state.call === true ? recapOf( state.lines ) : null };
+			return { open: state.open === true, call: state.call === true ? recapOf( state.lines ) : null, muted: state.muted === true };
 		}
 
 		/**
 		 * The visitor was on a call when the page changed. Picks it up again right away when the browser lets this
 		 * page play sound. Otherwise it waits for one tap, which browsers require before a page may play sound.
 		 */
-		resumeCall( recap ) {
+		resumeCall( recap, muted ) {
+			if ( this.agree ) {
+				// Keep the call for the agreement callback, which offers "Continue the call".
+				this.pendingResume = { recap, muted: muted === true };
+				this.agree.focus();
+				return;
+			}
 			let allowed = false;
 			try {
 				const probe = new AudioContext();
@@ -1443,19 +1607,26 @@ form svg { width: 18px; height: 18px; }
 				probe.close();
 			} catch ( err ) {}
 			if ( allowed ) {
-				this.startCall( recap );
+				this.startCall( recap, muted );
 				return;
 			}
+			this.offerResume( recap, muted );
+		}
+
+		/** Shows "Continue the call", which starts the call again on a tap, still muted if it was. */
+		offerResume( recap, muted ) {
+			if ( this.resumeRow ) { this.resumeRow.remove(); }
 			const row = document.createElement( 'div' );
+			this.resumeRow = row;
+			this.resumeMuted = muted === true;
 			row.className = 'actions';
 			const button = document.createElement( 'button' );
 			button.type = 'button';
 			button.className = 'resume';
 			button.textContent = t.resume || 'Continue the call';
 			button.addEventListener( 'click', () => {
-				row.remove();
-				if ( ! this.call ) {
-					this.startCall( recap );
+				if ( ! this.call && this.resumeRow === row ) {
+					this.startCall( recap, muted );
 				}
 			} );
 			row.appendChild( button );
@@ -1826,6 +1997,11 @@ form svg { width: 18px; height: 18px; }
 			this.cancelOpen( call );
 			this.call = null;
 			this.dropCall( call );
+			setComposerCall( this.form, false );
+			this.mute.hidden = true;
+			this.mute.classList.remove( 'muted' );
+			this.mute.setAttribute( 'aria-pressed', 'false' );
+			this.mute.textContent = t.mute || 'Mute';
 			this.talk.classList.remove( 'live' );
 			this.talk.querySelector( 'span' ).textContent = t.talk;
 			if ( ! quiet ) { this.add( 'note', t.ended ); }
@@ -1833,6 +2009,28 @@ form svg { width: 18px; height: 18px; }
 				this.returnToVisitor( undelivered );
 			}
 		}
+	}
+
+	function setComposerCall( form, active ) {
+		if ( form && form.classList ) {
+			form.classList.toggle( 'in-call', !! active );
+		}
+	}
+
+	// Only send the fields used by the shop. Never truncate malformed IDs or quantities.
+	function cartPayload( action ) {
+		if ( ! action ) {
+			return null;
+		}
+		const integer = ( value ) => typeof value === 'string' && /^\d+$/.test( value ) ? Number( value ) : value;
+		const product = integer( action.product_id );
+		const variation = integer( action.variation_id === undefined ? 0 : action.variation_id );
+		const quantity = integer( action.quantity === undefined ? 1 : action.quantity );
+		if ( ! Number.isSafeInteger( product ) || product < 1 || ! Number.isSafeInteger( variation ) || variation < 0
+			|| ! Number.isSafeInteger( quantity ) || quantity < 1 || quantity > 10 ) {
+			return null;
+		}
+		return { product_id: product, variation_id: variation, quantity: quantity };
 	}
 
 	// The chat sent to the AI: the most recent messages, cut from the start 6 at a time once there are more

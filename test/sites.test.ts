@@ -180,3 +180,13 @@ test('deployment can configure its own console model lists', () => {
 		assert.throws(() => sitesFromEnv(JSON.stringify({ ...MINIMAL, ai: { models } })), /ai.models/);
 	}
 });
+
+test('the served domain moves only the first site, for the server and npm run maintain alike', async () => {
+	const { withServedDomain, SITES: all } = await import('../src/sites.ts');
+	const two = [all[0], { ...all[0], id: 'second', domain: 'second.example.test' }];
+	assert.deepEqual(withServedDomain(two), two);
+	const served = withServedDomain(two, 'localhost:8443');
+	assert.equal(served[0].domain, 'localhost:8443');
+	assert.ok(served[0].origins.includes('https://localhost:8443'));
+	assert.equal(served[1], two[1]);
+});

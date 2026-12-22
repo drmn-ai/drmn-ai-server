@@ -6,7 +6,7 @@
 import { applyProviders, providerFields, providerKeys, selection } from './providers.ts';
 import { availableKeys, credentials, keyRequest, type Credentials, type SavedSettings } from './provider-keys.ts';
 import type { postJson } from './http.ts';
-import { records } from './records.ts';
+import { inboxCounts, records } from './records.ts';
 import { wordpress } from './wordpress.ts';
 import { timingSafeEqual } from 'node:crypto';
 import { now, type Db, type Cache } from './store.ts';
@@ -17,6 +17,7 @@ type Fields = Record<string, string | number | boolean>;
 type Revision = SavedSettings & { exists: boolean };
 
 const lengths: Record<string, number> = {
+	privacy_notice: 300,
 	assistant_name: 80,
 	title: 120,
 	subtitle: 220,
@@ -45,6 +46,9 @@ function defaults(s: SiteConfig, env: Env): Fields {
 		voice: s.voice,
 		agents: s.agents,
 		leads: s.leads.enabled,
+		resolved_days: s.privacy?.resolved_days ?? 0,
+		privacy_notice: s.privacy?.privacy_notice ?? '',
+		require_ack: s.privacy?.require_ack ?? false,
 		position: s.position || env.DOORMAN_POSITION || 'bottom-right',
 		color: s.color,
 		invite_enabled: s.invite.enabled,
@@ -58,6 +62,7 @@ function defaults(s: SiteConfig, env: Env): Fields {
 
 function valid(s: SiteConfig, base: Fields, key: string, value: unknown): boolean {
 	if (!Object.hasOwn(base, key) || typeof base[key] !== typeof value) return false;
+	if (key === 'resolved_days') return typeof value === 'number' && [0, 30, 90, 180, 365].includes(value);
 	if (value === base[key]) return true;
 	if (typeof value === 'boolean') return key !== 'leads' || !value || !s.orders.url;
 	if (typeof value === 'number')
@@ -71,7 +76,7 @@ function valid(s: SiteConfig, base: Fields, key: string, value: unknown): boolea
 	if (key === 'position') return WIDGET_POSITIONS.some((p) => p === value);
 	return (
 		[...value].length <= lengths[key] &&
-		(['assistant_name', 'instructions', 'about', 'subtitle'].includes(key) || value.trim().length > 0)
+		(['assistant_name', 'instructions', 'about', 'subtitle', 'privacy_notice'].includes(key) || value.trim().length > 0)
 	);
 }
 
@@ -101,6 +106,14 @@ function apply(s: SiteConfig, base: Fields, changes: Fields, env: Env): SiteConf
 				break;
 			case 'invite_enabled':
 				result.invite.enabled = Boolean(value);
+				break;
+			case 'resolved_days':
+			case 'privacy_notice':
+			case 'require_ack':
+				result.privacy ??= { resolved_days: 0, privacy_notice: '', require_ack: false };
+				if (key === 'resolved_days') result.privacy.resolved_days = Number(value);
+				if (key === 'privacy_notice') result.privacy.privacy_notice = String(value);
+				if (key === 'require_ack') result.privacy.require_ack = Boolean(value);
 				break;
 			case 'leads':
 				result.leads.enabled = Boolean(value);
@@ -135,7 +148,7 @@ async function usage(db: Db, site: string) {
 	const start = (today - 29) * 86400;
 	const date = new Date(today * 86400000).toISOString().slice(0, 10).replaceAll('-', '');
 	const counters = ['replies', 'voice'].map((bucket) => 'lim_' + site + '_' + bucket + '_' + date + '_' + today);
-	const [rows, pages, limits] = await Promise.all([
+	const [rows, pages, limits, inbox] = await Promise.all([
 		db.all(
 			`SELECT created_at / 86400 AS day, 'agents' AS kind, count(*)::int AS total FROM conversations WHERE site=? AND created_at>=? GROUP BY 1
     UNION ALL SELECT created_at / 86400, 'leads', count(*)::int FROM leads WHERE site=? AND created_at>=? GROUP BY 1
@@ -144,15 +157,26 @@ async function usage(db: Db, site: string) {
 		),
 		db.all('SELECT count(*)::int AS pages, max(fetched_at) AS fetched FROM pages WHERE site=?', [site]),
 		db.all('SELECT k,v FROM kv WHERE k IN (?,?) AND expires>?', [...counters, now()]),
+		inboxCounts(db, site),
 	]);
 	const [replies, voice] = counters.map((k) => Number(limits.find((r) => r.k === k)?.v ?? 0));
-	return { today, rows, pages: pages[0].pages, fetched: pages[0].fetched, replies, voice };
+	return { today, rows, pages: pages[0].pages, fetched: pages[0].fetched, replies, voice, inbox };
+}
+
+/**
+ * The ids of the sites the console manages now. Only these sites use their saved settings, so
+ * maintenance uses the same list before it acts on one.
+ */
+export function managedSites(sites: SiteConfig[], env: Env): Set<string> {
+	const key = env.DOORMAN_CONTROL_KEY?.trim() ?? '';
+	const hosts = (env.DOORMAN_CONTROL_HOSTS ?? '').split(',').map((h) => h.trim());
+	return new Set(sites.filter((s) => key.length >= 32 && hosts.includes(s.domain)).map((s) => s.id));
 }
 
 export function createConsole(db: Db, sites: SiteConfig[], env: Env, counter: Cache, post?: typeof postJson, probeFetch?: typeof fetch) {
 	const key = env.DOORMAN_CONTROL_KEY?.trim() ?? '';
 	const hosts = (env.DOORMAN_CONTROL_HOSTS ?? '').split(',').map((h) => h.trim());
-	const managed = new Set(sites.filter((s) => key.length >= 32 && hosts.includes(s.domain)).map((s) => s.id));
+	const managed = managedSites(sites, env);
 	const cache = new Map<string, { expires: number; row: Revision }>();
 	async function read(s: SiteConfig, fresh = false): Promise<Revision> {
 		const cached = cache.get(s.id);
@@ -234,6 +258,8 @@ export function createConsole(db: Db, sites: SiteConfig[], env: Env, counter: Ca
 		const invalid = picked.invalidChat || picked.invalidVoice;
 		if (invalid) return reply(400, { error: 'Invalid provider selection', field: invalid });
 		const effective = apply(site, base, changes, env);
+		if (effective.privacy?.require_ack && !effective.privacy.privacy_notice.trim())
+			return reply(400, { error: 'A visitor notice is required', field: 'privacy_notice' });
 		const resolved = credentials(effective, env, current.provider_keys, changes);
 		for (const [channel, provider, keys] of [
 			['chat', picked.chat, ['chat_provider', 'model', 'chat_key']],
@@ -276,9 +302,9 @@ export function createConsole(db: Db, sites: SiteConfig[], env: Env, counter: Ca
 		cache.delete(site.id);
 		return reply(200, { revision: current.revision + 1, updated, ...modelInfo(effective, changes) });
 	}
-	async function config(s: SiteConfig) {
+	async function config(s: SiteConfig, fresh = false) {
 		if (!managed.has(s.id)) return { revision: 0, config: s };
-		const row = await read(s);
+		const row = await read(s, fresh);
 		const config = row.revision ? apply(s, defaults(s, env), row.changes, env) : s;
 		return { revision: row.revision, config, keys: credentials(config, env, row.provider_keys, row.changes) };
 	}

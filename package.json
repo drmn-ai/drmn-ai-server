@@ -13,6 +13,7 @@
     "setup": "node --env-file-if-exists=.env scripts/setup.ts",
     "crawl": "node --env-file-if-exists=.env scripts/crawl.ts",
     "migrate": "node --env-file-if-exists=.env scripts/migrate.ts",
+    "maintain": "node --env-file-if-exists=.env scripts/maintain.ts",
     "sync-assets": "node scripts/sync-assets.ts",
     "test": "node --test --test-concurrency=1 test/*.test.ts",
     "typecheck": "tsc --noEmit"

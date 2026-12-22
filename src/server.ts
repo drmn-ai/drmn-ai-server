@@ -10,7 +10,7 @@ import { createServer as createHttps } from 'node:https';
 import { readFileSync } from 'node:fs';
 import { ASSET_CACHE, createApp, VERSIONED_ASSET_CACHE } from './app.ts';
 import { connect, DbCache, migrate, PgDb } from './store.ts';
-import { insecureUrl, localHttpAllowed, SITES, type SiteConfig } from './sites.ts';
+import { insecureUrl, localHttpAllowed, SITES, withServedDomain, type SiteConfig } from './sites.ts';
 
 const sql = connect();
 const db = new PgDb(sql);
@@ -24,9 +24,8 @@ if (aiBase !== '') {
 		throw new Error(`DOORMAN_AI_BASE_URL ${insecure}. It receives the provider key.`);
 	}
 }
-const sites: SiteConfig[] = SITES.map((s, i) => ({
+const sites: SiteConfig[] = withServedDomain(SITES, domain).map((s) => ({
 	...s,
-	...(i === 0 && domain !== '' ? { domain, origins: [...s.origins, `https://${domain}`] } : {}),
 	...(aiBase !== '' ? { ai: { ...s.ai, base_url: aiBase } } : {}),
 }));
 const app = createApp({ db, cache: new DbCache(db), sites, defer: (job) => void job().catch((e: unknown) => console.error(e)) });
