@@ -1578,8 +1578,9 @@ form svg { width: 18px; height: 18px; }
 				lines: lines.slice( -KEEP_LINES ),
 				open: this.wrap.classList.contains( 'open' ),
 				// Only a call whose provider is known can be resumed, and never a Vapi call, which starts fresh.
-				call: !! this.call && this.call.resolved === true && this.call.provider !== 'vapi',
-				muted: !! this.call && this.call.muted === true,
+				// A continuation still waiting for agreement or a tap carries on to the next page too.
+				call: ( !! this.call && this.call.resolved === true && this.call.provider !== 'vapi' ) || ( ! this.call && ( !! this.pendingResume || !! this.resumeRow ) ),
+				muted: this.call ? this.call.muted === true : !! ( this.pendingResume ? this.pendingResume.muted : this.resumeMuted ),
 			};
 			try {
 				sessionStorage.setItem( KEEP_KEY, JSON.stringify( state ) );
@@ -1663,6 +1664,7 @@ form svg { width: 18px; height: 18px; }
 			if ( this.resumeRow ) { this.resumeRow.remove(); }
 			const row = document.createElement( 'div' );
 			this.resumeRow = row;
+			this.resumeMuted = muted === true;
 			row.className = 'actions';
 			const button = document.createElement( 'button' );
 			button.type = 'button';
