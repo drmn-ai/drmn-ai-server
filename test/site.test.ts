@@ -214,7 +214,8 @@ test('a crawl drops pages the sitemap no longer lists, but not when the sitemap 
 	// The sitemap times out: only the home page is read, and the other pages stay.
 	await crawl(db, 'wp', 'https://www.wp.test/', async (url: string) => (url.endsWith('.xml') || url.endsWith('.txt') ? null : get(url)));
 	assert.equal(await count(), 3);
-	// A post is removed from the sitemap: it leaves the index.
+	// A post is removed from the sitemap: it leaves the index. (Rows from an earlier second.)
+	await db.run('UPDATE pages SET fetched_at = ? WHERE site = ?', [0, 'wp']);
 	const fewer = { ...WP, 'https://www.wp.test/post-sitemap.xml': '<urlset></urlset>' };
 	await crawl(db, 'wp', 'https://www.wp.test/', redirectingGet(fewer, { 'https://www.wp.test/sitemap.xml': 'https://www.wp.test/sitemap_index.xml' }));
 	assert.equal(await count(), 2);
@@ -301,4 +302,24 @@ test('sitemap parsing: long whitespace, brackets and CDATA, one home page, and l
 	await seed('big', 'https://big.test/p159/');
 	await crawl(db, 'big', 'https://big.test/', redirectingGet(big, {}));
 	assert.equal(await count('big'), 151); // the home page, 149 read, and the old page kept
+});
+
+test('an older crawl never drops a page that a newer crawl stored while it ran', async () => {
+	const { db } = await freshDb();
+	const count = async () => (await db.all('SELECT count(*)::int AS n FROM pages WHERE site = ?', ['race']))[0].n;
+	const before = { 'https://race.test/sitemap.xml': '<urlset><url><loc>https://race.test/</loc></url></urlset>', 'https://race.test/': HOME, 'https://race.test/new/': SERVICES };
+	const after = { ...before, 'https://race.test/sitemap.xml': '<urlset><url><loc>https://race.test/</loc></url><url><loc>https://race.test/new/</loc></url></urlset>' };
+	// The older crawl reads the sitemap without /new/, then waits on its page while the newer crawl runs.
+	let release = () => {};
+	const held = new Promise<void>((resolve) => { release = resolve; });
+	const slow = redirectingGet(before, {});
+	const older = crawl(db, 'race', 'https://race.test/', async (url: string) => {
+		if (url === 'https://race.test/') await held;
+		return slow(url);
+	});
+	await crawl(db, 'race', 'https://race.test/', redirectingGet(after, {}));
+	assert.equal(await count(), 2);
+	release();
+	await older;
+	assert.equal(await count(), 2);
 });

@@ -466,9 +466,10 @@ export async function sitemapUrls(website: string, get: typeof safeGet = safeGet
 export async function crawl(db: Db, site: string, website: string, get: typeof safeGet = safeGet, rules: KnowledgeRules = NO_RULES, prune = true): Promise<{ pages: number; failed: string[] }> {
 	const skip = skipPaths(rules.skip_pages);
 	const home = new URL(website);
+	// Taken before the sitemap is read: any row written at or after it may come from a newer crawl.
+	const started = now();
 	const sitemap = await readSitemap(website, get);
 	const urls = sitemap.urls.filter((url) => !skip.has(pagePath(url)));
-	const started = now();
 	const failed: string[] = [];
 	const kept: string[] = [];
 	const queue = [...urls];
@@ -503,8 +504,9 @@ export async function crawl(db: Db, site: string, website: string, get: typeof s
 		const known = await db.all('SELECT url FROM pages WHERE site = ?', [site]);
 		for (const row of known) {
 			if (!kept.includes(String(row.url)) && !failed.includes(String(row.url))) {
-				// A page written after this crawl began came from a newer crawl, which may list it.
-				await db.run('DELETE FROM pages WHERE site = ? AND url = ? AND fetched_at <= ?', [site, String(row.url), started]);
+				// Only rows written before this crawl began: a newer crawl, even one in the same second,
+				// writes rows at or after this start, and those stay.
+				await db.run('DELETE FROM pages WHERE site = ? AND url = ? AND fetched_at < ?', [site, String(row.url), started]);
 			}
 		}
 	}
