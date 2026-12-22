@@ -1853,7 +1853,9 @@ form svg { width: 18px; height: 18px; }
 		}
 
 		async sendRequest( box, inputs, button, err ) {
+			if ( this.agree ) { this.agree.focus(); return; }
 			const body = {};
+			if ( this.noticeAck ) { body.notice_ack = this.noticeAck; }
 			Object.keys( inputs ).forEach( ( key ) => { body[ key ] = inputs[ key ].value.trim(); } );
 			if ( ! body.name || ! body.contact ) {
 				err.textContent = t.formMissing || t.error;
@@ -1869,6 +1871,10 @@ form svg { width: 18px; height: 18px; }
 					body: JSON.stringify( body ),
 				} );
 				const data = await res.json();
+				if ( this.needsAgreement( res, data ) ) {
+					button.disabled = false;
+					return;
+				}
 				if ( ! res.ok || ! data.ok ) {
 					err.textContent = data.message || t.error;
 					button.disabled = false;
@@ -1920,9 +1926,12 @@ form svg { width: 18px; height: 18px; }
 				const res = await fetch( cfg.rest + 'tool', {
 					method: 'POST',
 					headers: { 'Content-Type': 'application/json' },
-					body: JSON.stringify( { name: name, arguments: args, channel: 'voice', page: location.href } ),
+					body: JSON.stringify( { name: name, arguments: args, channel: 'voice', page: location.href, notice_ack: this.noticeAck } ),
 				} );
 				const data = await res.json();
+				if ( this.needsAgreement( res, data ) ) {
+					return { message: 'Not saved. Wait for the visitor to agree to the current notice before trying again.' };
+				}
 				if ( ! res.ok || ! data || typeof data !== 'object' ) {
 					return { error: ( data && data.message ) || 'Unknown tool.' };
 				}
@@ -1960,6 +1969,15 @@ form svg { width: 18px; height: 18px; }
 		}
 
 		async submitLead( args ) {
+			if ( this.agree ) {
+				return { ok: false, saved: false, delivered: false, message: 'Wait for the visitor to agree to the current notice before trying again.' };
+			}
+			// WordPress exposes capture_lead through its existing tool endpoint.
+			if ( cfg.leadCapture === true ) {
+				const result = await this.runTool( 'capture_lead', args );
+				this.noteLead( result );
+				return result;
+			}
 			let data = { ok: false, saved: false, delivered: false, message: t.error };
 			try {
 				const res = await fetch( cfg.rest + 'leads', {

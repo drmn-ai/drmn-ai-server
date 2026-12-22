@@ -598,13 +598,17 @@ export function createApp(deps: AppDeps): Hono {
 		if (origin === null) {
 			return fail(c, 403, "This endpoint is for this website's own widget.", null);
 		}
+		const unavailable = "Voice isn't available right now. Please use the chat instead.";
 		if (s.config.privacy?.require_ack) {
+			// Bound refused attempts separately so a changed notice doesn't use a voice session.
+			if (!(await s.limits.allow(`voice_intake_${visitor(clientIp(c))}`, 20, 300))) {
+				return fail(c, 429, unavailable, origin);
+			}
 			const raw = await c.req.text();
 			let input: unknown = null;
 			try { if (Buffer.byteLength(raw) <= 1024) input = JSON.parse(raw); } catch { /* missing acknowledgment */ }
 			if (!acknowledged(s.config, input)) return json(c, 409, noticeRequired(s.config), widgetHeaders(origin));
 		}
-		const unavailable = "Voice isn't available right now. Please use the chat instead.";
 		if (!(await s.limits.allow(`voice_${visitor(clientIp(c))}`, 4, 600))
 			|| !(await s.limits.allow(`voice_${Limits.today()}`, s.config.limits.daily_voice, 86400))) {
 			return fail(c, 429, unavailable, origin);
@@ -683,6 +687,9 @@ export function createApp(deps: AppDeps): Hono {
 		}
 		if (origin === null) {
 			return fail(c, 403, "This endpoint is for this website's own widget.", null);
+		}
+		if (!(await s.limits.allow(`lead_intake_${visitor(clientIp(c))}`, 20, 300))) {
+			return fail(c, 429, 'Too many requests. Please wait a few minutes.', origin);
 		}
 		const raw = await c.req.text();
 		if (Buffer.byteLength(raw) > 16384) {

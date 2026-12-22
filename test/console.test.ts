@@ -222,6 +222,20 @@ test('a refusal carries the current notice so the widget can ask in place, and c
 	assert.equal((await db.all('SELECT * FROM leads')).length, 2);
 });
 
+test('repeated notice refusals are bounded before decoding and never consume provider budgets', async () => {
+	const { call, db, jobs } = await testApp({ env });
+	await db.run(`INSERT INTO doorman_settings(site,revision,changes,updated) VALUES (?,1,'{"require_ack":true,"privacy_notice":"First"}',1)`, [SITE.id]);
+	for (const path of ['/v1/chat', '/v1/voice/session', '/v1/leads']) {
+		for (let attempt = 1; attempt <= 21; attempt++) {
+			const result = await call('POST', path, {}, { Origin: SITE.origins[0] });
+			assert.equal(result.status, attempt <= 20 ? 409 : 429, path);
+		}
+	}
+	await Promise.all(jobs);
+	assert.equal((await db.all('SELECT * FROM doorman_daily')).length, 0);
+	assert.equal((await db.all('SELECT * FROM leads')).length, 0);
+});
+
 test('every managed site expires its leads before any site is crawled', async () => {
 	const { maintain } = await import('../src/maintain.ts');
 	const { managedSites } = await import('../src/console.ts');
