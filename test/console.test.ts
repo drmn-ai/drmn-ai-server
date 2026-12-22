@@ -200,3 +200,20 @@ test('chat and voice reject missing or outdated agreement before issuing provide
 	assert.equal((await chat(current)).status, 200);
 	assert.equal((await voice(current)).status, 200);
 });
+
+test('every managed site expires its leads before any site is crawled', async () => {
+	const { maintain } = await import('../src/maintain.ts');
+	const { managedSites } = await import('../src/console.ts');
+	const { db } = await testApp({ sites: [SITE, other], env });
+	const now = Math.floor(Date.now() / 1000);
+	await db.run(`INSERT INTO doorman_settings(site,revision,changes,updated) VALUES (?,1,'{"resolved_days":30}'::jsonb,?)`, [other.id, now]);
+	await db.run("INSERT INTO leads(site,email,summary,channel,created_at,resolved_at) VALUES (?,'a@example.test','visit','web',?,?)", [other.id, now - 86400 * 40, now - 86400 * 31]);
+	const left: number[] = [];
+	// The first site's crawl sees the later site's expiry already done.
+	await maintain(db, [SITE, other], managedSites([SITE, other], env), async () => {
+		left.push((await db.all('SELECT * FROM leads')).length);
+		return null;
+	});
+	assert.ok(left.length > 0);
+	assert.ok(left.every((n) => n === 0));
+});

@@ -493,7 +493,7 @@ The ordinary console snapshot excludes visitor records. **Write-enabled console 
 
 When the owner publishes a required visitor notice, the widget sends the public `noticeVersion` as `notice_ack` with chat and voice-session requests only after the visitor agrees. A missing or outdated version returns HTTP 409. Reload the page to see the latest notice. Agreement stays in that widget instance and creates no stored consent record. Calls already connected continue until they end.
 
-Keep this check in every rollback build. Versions from before the visitor notice feature ignore the saved setting. If an older build is unavoidable, first turn off chat and voice for affected sites at deployment level and verify both endpoints stay closed. Restore them only after testing a build that enforces the current notice. Keep the additive database columns.
+Keep this check in every rollback build. Versions from before the visitor notice feature ignore the saved setting. If an older build is unavoidable, first publish chat and voice as off in the console for each affected managed site, because a published `chat` or `voice` override of true still applies after the deployment default changes. Then turn off chat and voice for affected sites at deployment level and verify both endpoints stay closed. Restore them only after testing a build that enforces the current notice. Keep the additive database columns. An older maintenance job does not expire resolved leads, so leads past a published interval stay stored while it runs. After restoring this build, run `npm run maintain` once, or wait for the next scheduled run, to delete them.
 
 #### Resolved-lead expiry
 

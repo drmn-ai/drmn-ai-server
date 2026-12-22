@@ -15,9 +15,11 @@ import { safeGet } from './http.ts';
  * its deployment configuration, where expiry is off, even if an older saved setting is still stored.
  */
 export async function maintain(db: Db, sites: SiteConfig[], managed: ReadonlySet<string>, get: typeof safeGet = safeGet): Promise<Record<string, unknown>> {
-	const report: Record<string, unknown> = {};
+	const report: Record<string, Record<string, unknown>> = {};
+	// Expire leads for every site first: a slow crawl of one site's pages must not hold up another
+	// site's retention, or leave it undone if the run is stopped at its time limit.
 	for (const site of sites) {
-		const result: Record<string, unknown> = {};
+		const result: Record<string, unknown> = (report[site.id] = {});
 		if (managed.has(site.id)) {
 			try {
 				// Only explicitly published intervals can expire a resolved request.
@@ -33,12 +35,13 @@ export async function maintain(db: Db, sites: SiteConfig[], managed: ReadonlySet
 				result.expiry_error = 'Lead expiry failed';
 			}
 		}
+	}
+	for (const site of sites) {
 		try {
-			Object.assign(result, await crawl(db, site.id, site.website, get, { about: site.about, skip_pages: site.skip_pages }));
+			Object.assign(report[site.id], await crawl(db, site.id, site.website, get, { about: site.about, skip_pages: site.skip_pages }));
 		} catch (e) {
-			result.error = String(e);
+			report[site.id].error = String(e);
 		}
-		report[site.id] = result;
 	}
 	// Tidying writes only closing messages, so it needs no brain.
 	const conversations = new Conversations(db, { reply: async () => '' }, (job) => void job());
