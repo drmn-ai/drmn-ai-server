@@ -493,8 +493,10 @@ form svg { width: 18px; height: 18px; }
 						if ( mine && mine.textContent === last.content ) {
 							mine.remove();
 						}
-						if ( this.input && ! this.input.value ) {
-							this.input.value = last.content;
+						// Keep both when the visitor has started another message meanwhile, the refused one first.
+						if ( this.input ) {
+							const draft = this.input.value.trim();
+							this.input.value = draft ? last.content + '\n' + draft : last.content;
 						}
 					}
 					this.busy = false;
