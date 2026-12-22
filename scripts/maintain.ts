@@ -14,7 +14,11 @@ const sql = connect();
 const db = new PgDb(sql);
 try {
 	await migrate(db);
-	console.log(JSON.stringify(await maintain(db, sites, managedSites(sites, process.env))));
+	const report = await maintain(db, sites, managedSites(sites, process.env));
+	console.log(JSON.stringify(report));
+	if (Object.values(report).some((r) => r && typeof r === 'object' && ('error' in r || 'expiry_error' in r))) {
+		process.exitCode = 1;
+	}
 } finally {
 	await sql.end();
 }

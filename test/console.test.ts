@@ -147,6 +147,7 @@ test('privacy controls default to off and daily expiry respects site, resolution
 	// Removing the site from management returns it to its deployment setting, where expiry is off.
 	await db.run('UPDATE leads SET resolved_at=? WHERE id=5',[old]);
 	await run({...env,DOORMAN_CONTROL_HOSTS:other.domain});
+	await run({...env,DOORMAN_CONTROL_KEY:'short'});
 	assert.deepEqual(await ids(),['2','3','4','5']);
 	await run({...env,DOORMAN_CONTROL_HOSTS:other.domain+','+SITE.domain});
 	assert.deepEqual(await ids(),['2','3','4']);
@@ -166,34 +167,57 @@ test('one site failing to expire leads does not stop the other sites or the dail
 	};
 	const report=await maintain(failing,[SITE,other],managedSites([SITE,other],env),async()=>null) as Record<string,Record<string,unknown>>;
 	assert.match(String(report[SITE.id].expiry_error),/expiry failed/);
+	assert.equal(report[SITE.id].pages,0);
 	assert.equal(report[other.id].expired,1);
 	assert.equal((await db.all('SELECT * FROM leads')).length,0);
 	assert.equal((await db.all("SELECT * FROM kv WHERE k='stale'")).length,0);
 });
 
-test('a published agreement requirement is enforced by the server, also for a page loaded before it', async () => {
-	const { call } = await testApp({ sites: [SITE, other], env });
+test('chat and voice reject missing or outdated agreement before issuing provider requests', async () => {
+	const { call, db, jobs } = await testApp({ env });
 	const origin = { Origin: SITE.origins[0] };
-	const messages = [{ role: 'user', content: 'Hi' }];
-	const lead = { email: 'a@example.test', summary: 'Call me back', channel: 'voice' };
-	// Off by default: nothing changes for widgets that send no flag.
-	assert.equal((await call('POST', '/v1/chat', { messages }, origin)).status, 200);
-	assert.equal((await call('POST', '/v1/voice/session', {}, origin)).status, 200);
-	const save = await call('POST', '/v1/console', { changes: { privacy_notice: 'Chats are processed by AI.', require_ack: true }, revision: 0 }, { Authorization: 'Bearer ' + key });
-	assert.equal(save.status, 200);
-	for (const [path, body] of [['/v1/chat', { messages }], ['/v1/voice/session', {}], ['/v1/leads', lead]] as const) {
-		const refused = await call('POST', path, body, origin);
-		assert.equal(refused.status, 428, path);
-		assert.equal(refused.json.error, 'agreement_required');
-		assert.equal(refused.json.notice, 'Chats are processed by AI.');
-		assert.equal(refused.headers.get('access-control-allow-origin'), SITE.origins[0]);
-		assert.equal((await call('POST', path, { ...body, agreed: 'yes' }, origin)).status, 428, path);
-		assert.notEqual((await call('POST', path, { ...body, agreed: true }, origin)).status, 428, path);
+	const chat = (notice_ack?: unknown) => call('POST', '/v1/chat', {
+		messages: [{ role: 'user', content: 'Hello' }], notice_ack,
+	}, origin);
+	const voice = (notice_ack?: unknown) => call('POST', '/v1/voice/session', { notice_ack }, origin);
+	const version = async () => /"noticeVersion":"([a-f0-9]{64})"/.exec(String((await call('GET', '/embed.js')).json.text))?.[1];
+	assert.equal(await version(), undefined);
+	// Simulate publication from a different instance, leaving this server's cache warm.
+	await db.run(`INSERT INTO doorman_settings(site,revision,changes,updated) VALUES (?,1,'{"require_ack":true,"privacy_notice":"First"}',1)`, [SITE.id]);
+	assert.equal((await chat()).status, 409);
+	assert.equal((await voice()).status, 409);
+	const first = await version();
+	assert.ok(first);
+	await db.run(`UPDATE doorman_settings SET revision=2, changes='{"require_ack":true,"privacy_notice":"Second"}' WHERE site=?`, [SITE.id]);
+	for (const stale of [first, true, '', null]) {
+		assert.equal((await voice(stale)).status, 409);
+		assert.equal((await chat(stale)).status, 409);
 	}
-	// A notice without the requirement asks for nothing.
-	assert.equal((await call('POST', '/v1/console', { changes: { privacy_notice: 'Chats are processed by AI.', require_ack: false }, revision: 1 }, { Authorization: 'Bearer ' + key })).status, 200);
-	assert.equal((await call('POST', '/v1/chat', { messages }, origin)).status, 200);
-	// The other site is not affected.
-	const otherOrigin = { Origin: other.origins[0], Host: other.domain };
-	assert.notEqual((await call('POST', '/v1/chat', { messages }, otherOrigin)).status, 428);
+	await Promise.all(jobs);
+	assert.equal((await db.all('SELECT * FROM doorman_daily')).length, 0);
+	const current = await version();
+	assert.ok(current && current !== first);
+	assert.equal((await chat(current)).status, 200);
+	assert.equal((await voice(current)).status, 200);
+});
+
+test('a refusal carries the current notice so the widget can ask in place, and call leads need it too', async () => {
+	const { call, db } = await testApp({ env });
+	const origin = { Origin: SITE.origins[0] };
+	const lead = { email: 'a@example.test', summary: 'Call me back', channel: 'voice' };
+	assert.notEqual((await call('POST', '/v1/leads', lead, origin)).status, 409);
+	await db.run(`INSERT INTO doorman_settings(site,revision,changes,updated) VALUES (?,1,'{"require_ack":true,"privacy_notice":"Calls are processed by AI."}',1)`, [SITE.id]);
+	for (const [path, body] of [['/v1/chat', { messages: [{ role: 'user', content: 'Hi' }] }], ['/v1/voice/session', {}], ['/v1/leads', lead]] as const) {
+		const refused = await call('POST', path, body, origin);
+		assert.equal(refused.status, 409, path);
+		assert.equal(refused.json.error, 'notice_required');
+		assert.equal(refused.json.notice, 'Calls are processed by AI.');
+		assert.match(String(refused.json.notice_version), /^[0-9a-f]{64}$/);
+		assert.match(String(refused.json.message), /reload/);
+		assert.equal(refused.headers.get('access-control-allow-origin'), SITE.origins[0]);
+	}
+	const version = String((await call('POST', '/v1/leads', lead, origin)).json.notice_version);
+	assert.equal((await db.all('SELECT * FROM leads')).length, 1);
+	assert.equal((await call('POST', '/v1/leads', { ...lead, notice_ack: version }, origin)).status, 200);
+	assert.equal((await db.all('SELECT * FROM leads')).length, 2);
 });

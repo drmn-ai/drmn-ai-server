@@ -184,7 +184,7 @@ form svg { width: 18px; height: 18px; }
 
 			// Agreement belongs to this instance only. Do not persist it or auto-send a queued question.
 			if ( cfg.privacyNotice ) {
-				this.showNotice( cfg.privacyNotice, cfg.requireAck === true );
+				this.showNotice( cfg.privacyNotice, cfg.requireAck === true, cfg.noticeVersion );
 			}
 
 			const launch = root.querySelector( '.launch' );
@@ -312,10 +312,10 @@ form svg { width: 18px; height: 18px; }
 		}
 
 		/**
-		 * Shows the site's visitor notice above the form. With `require`, chat and calls wait for "I agree".
-		 * The server also asks for it, for a page loaded before the owner turned it on.
+		 * Shows the site's visitor notice above the form. With `require`, chat and calls wait for "I agree",
+		 * which records `version` for the requests that follow.
 		 */
-		showNotice( text, require ) {
+		showNotice( text, require, version ) {
 			if ( this.agree || ! text ) {
 				return;
 			}
@@ -332,7 +332,6 @@ form svg { width: 18px; height: 18px; }
 			if ( ! require ) {
 				return;
 			}
-			this.agreed = false;
 			const button = document.createElement( 'button' );
 			button.type = 'button';
 			button.textContent = t.agree || 'I agree';
@@ -340,9 +339,8 @@ form svg { width: 18px; height: 18px; }
 			// During a call the form keeps Stop and Mute working; only what needs agreement waits.
 			form.inert = ! this.call;
 			button.addEventListener( 'click', () => {
+				this.noticeAck = version;
 				this.agree = null;
-				// Sent with each request, so the server knows this visitor agreed in this page.
-				this.agreed = true;
 				form.inert = false;
 				notice.remove();
 				this.notice = null;
@@ -357,12 +355,16 @@ form svg { width: 18px; height: 18px; }
 			notice.appendChild( button );
 		}
 
-		/** The server answers 428 with the notice when the visitor has not agreed in this page. */
+		/**
+		 * The server refuses with 409 and the current notice when this page has not agreed to it: the owner
+		 * turned the requirement on, or changed the notice, after the page loaded. Shows it in place.
+		 */
 		needsAgreement( res, data ) {
-			if ( res.status !== 428 || ! data || typeof data.notice !== 'string' || ! data.notice.trim() ) {
+			if ( res.status !== 409 || ! data || data.error !== 'notice_required' || typeof data.notice !== 'string' || ! data.notice.trim()
+				|| typeof data.notice_version !== 'string' || ! /^[0-9a-f]{64}$/.test( data.notice_version ) ) {
 				return false;
 			}
-			this.showNotice( data.notice.trim().slice( 0, 300 ), true );
+			this.showNotice( data.notice.trim().slice( 0, 300 ), true, data.notice_version );
 			if ( this.agree ) {
 				this.agree.focus();
 			}
@@ -585,6 +587,7 @@ form svg { width: 18px; height: 18px; }
 
 		async startCall( recap, muted ) {
 			if ( this.agree ) { this.agree.focus(); return; }
+			if ( this.resumeRow ) { this.resumeRow.remove(); this.resumeRow = null; }
 			const call = ( this.call = { nodes: [], playing: [], playAt: 0, provider: 'xai', pending: [], queued: [], cancelled: {} } );
 			call.recap = Array.isArray( recap ) ? recap : null;
 			setComposerCall( this.form, true );
@@ -612,7 +615,7 @@ form svg { width: 18px; height: 18px; }
 				this.setMuted( call, true );
 			}
 			try {
-				const res = await fetch( cfg.rest + 'voice/session', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: this.agreed ? '{"agreed":true}' : '{}' } );
+				const res = await fetch( cfg.rest + 'voice/session', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify( { notice_ack: this.noticeAck } ) } );
 				const data = await res.json();
 				if ( this.call === call && this.needsAgreement( res, data ) ) {
 					status.remove();
@@ -1382,9 +1385,7 @@ form svg { width: 18px; height: 18px; }
 		/** The chat request, with the page's targets so the reply can show one of them. */
 		chatBody( messages ) {
 			const body = { messages: messages, conversation: this.chatId, page: location.href };
-			if ( this.agreed ) {
-				body.agreed = true;
-			}
+			if ( this.noticeAck ) { body.notice_ack = this.noticeAck; }
 			const list = pageActions( document, location );
 			this.chatTargets = new Map( list.map( ( a ) => [ a.id, a ] ) );
 			if ( list.length ) {
@@ -1605,6 +1606,8 @@ form svg { width: 18px; height: 18px; }
 				return null;
 			}
 			this.keptAt = state.at;
+			this.pendingResume = null;
+			this.resumeRow = null;
 			this.log.replaceChildren();
 			state.lines.slice( -KEEP_LINES ).forEach( ( line ) => {
 				if ( ! line || typeof line !== 'object' ) {
@@ -1657,15 +1660,16 @@ form svg { width: 18px; height: 18px; }
 
 		/** Shows "Continue the call", which starts the call again on a tap, still muted if it was. */
 		offerResume( recap, muted ) {
+			if ( this.resumeRow ) { this.resumeRow.remove(); }
 			const row = document.createElement( 'div' );
+			this.resumeRow = row;
 			row.className = 'actions';
 			const button = document.createElement( 'button' );
 			button.type = 'button';
 			button.className = 'resume';
 			button.textContent = t.resume || 'Continue the call';
 			button.addEventListener( 'click', () => {
-				row.remove();
-				if ( ! this.call ) {
+				if ( ! this.call && this.resumeRow === row ) {
 					this.startCall( recap, muted );
 				}
 			} );
@@ -1955,13 +1959,13 @@ form svg { width: 18px; height: 18px; }
 						summary: args.summary || '',
 						page: location.href,
 						channel: 'voice',
-						...( this.agreed ? { agreed: true } : {} ),
+						...( this.noticeAck ? { notice_ack: this.noticeAck } : {} ),
 					} ),
 				} );
 				const body = await res.json();
 				if ( this.needsAgreement( res, body ) ) {
-					// The owner turned the requirement on during this call. The doorman can try again once the visitor agrees.
-					return { ok: false, saved: false, delivered: false, agreement_required: true,
+					// The owner required agreement, or changed the notice, during this call. The doorman can try again once the visitor agrees.
+					return { ok: false, saved: false, delivered: false,
 						message: 'Not saved yet. The visitor must first press I agree under the site notice shown in the chat, then you can try again.' };
 				}
 				data = body && typeof body === 'object' ? body : data;

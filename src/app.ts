@@ -150,13 +150,36 @@ function audiences(config: SiteConfig): string[] {
 	return list;
 }
 
+// Public version of the displayed notice. It identifies stale widgets, not a visitor.
+function noticeVersion(config: SiteConfig): string {
+	const text = config.privacy?.privacy_notice.trim();
+	return config.privacy?.require_ack && text
+		? createHash('sha256').update(JSON.stringify([config.id, text])).digest('hex') : '';
+}
+
+function acknowledged(config: SiteConfig, input: unknown): boolean {
+	if (!config.privacy?.require_ack) return true;
+	const version = noticeVersion(config);
+	return !!version && !!input && typeof input === 'object' && 'notice_ack' in input && input.notice_ack === version;
+}
+
+const noticeChanged = 'Please reload this page and agree to the current visitor notice before continuing.';
+
+/**
+ * The 409 for a missing or outdated agreement. The message is for widgets that can only show it; the
+ * current widget shows `notice` in place and sends `notice_version` once the visitor agrees, with no reload.
+ */
+function noticeRequired(config: SiteConfig): Record<string, string> {
+	return { error: 'notice_required', message: noticeChanged, notice: config.privacy?.privacy_notice.trim() ?? '', notice_version: noticeVersion(config) };
+}
+
 export function createApp(deps: AppDeps): Hono {
 	const env = deps.env ?? process.env;
 	const agents = new AgentDirectory(deps.cache, deps.get);
 	const controls = createConsole(deps.db, deps.sites, env, deps.cache, deps.post, deps.sampleFetch);
 	const built = new Map<string, { revision: number; site: Site }>();
 
-	async function site(host: string): Promise<Site | null> {
+	async function site(host: string, fresh = false): Promise<Site | null> {
 		const h = host.toLowerCase();
 		let config = siteForHost(deps.sites, h);
 		if (config === null && deps.aliases?.[h] !== undefined) {
@@ -166,7 +189,7 @@ export function createApp(deps: AppDeps): Hono {
 		if (config === null) {
 			return null;
 		}
-		const active = await controls.config(config);
+		const active = await controls.config(config, fresh);
 		config = active.config;
 		const cached = built.get(config.domain);
 		if (cached?.revision === active.revision) {
@@ -243,7 +266,10 @@ export function createApp(deps: AppDeps): Hono {
 		(config, input, keys) => playground(config, input, deps.db, deps.cache, keys.chat ?? env[config.ai.api_key_env] ?? '', deps.post)));
 
 	app.use('*', async (c, next) => {
-		const s = await site(c.req.header('host') ?? '');
+		// A different instance can publish a new notice while this instance has cached settings.
+		const fresh = c.req.path === '/embed.js' || (c.req.method === 'POST'
+			&& (c.req.path === '/v1/chat' || c.req.path === '/v1/voice/session' || c.req.path === '/v1/leads'));
+		const s = await site(c.req.header('host') ?? '', fresh);
 		if (s === null) {
 			return c.text('Not found.', 404, { 'Cache-Control': 'no-store' });
 		}
@@ -353,23 +379,6 @@ export function createApp(deps: AppDeps): Hono {
 		return json(c, status, { message }, origin ? widgetHeaders(origin) : {});
 	}
 
-	/**
-	 * When the site asks visitors to agree to its notice, chat, calls and call leads need the widget's
-	 * `agreed` flag. A page loaded before the owner turned it on sends none, so it gets the notice back
-	 * (428) instead of a reply. The flag only says the widget showed the notice and the visitor pressed
-	 * "I agree" in that page; it is not proof of anything else.
-	 */
-	function agreementMissing(c: Context, s: { config: SiteConfig }, input: unknown, origin: string): Response | null {
-		const privacy = s.config.privacy;
-		if (privacy?.require_ack !== true || !privacy.privacy_notice.trim()) {
-			return null;
-		}
-		if (input !== null && typeof input === 'object' && (input as { agreed?: unknown }).agreed === true) {
-			return null;
-		}
-		return json(c, 428, { error: 'agreement_required', message: 'Please read the notice and press I agree to continue.', notice: privacy.privacy_notice.trim() }, widgetHeaders(origin));
-	}
-
 	app.options('/v1/*', (c) => {
 		const origin = allowedOrigin(c);
 		if (origin === null) {
@@ -390,15 +399,16 @@ export function createApp(deps: AppDeps): Hono {
 		if (origin === null) {
 			return fail(c, 403, "This endpoint is for this website's own widget.", null);
 		}
-		if (!(await s.limits.allow(`chat_${visitor(clientIp(c))}`, 20, 300))) {
-			return fail(c, 429, "You're sending messages quickly. Please wait a few minutes.", origin);
-		}
 		const raw = await c.req.text();
 		let input: unknown = null;
 		try {
 			input = Buffer.byteLength(raw) <= MAX_BODY ? JSON.parse(raw) : null;
 		} catch {
 			input = null;
+		}
+		if (!acknowledged(s.config, input)) return json(c, 409, noticeRequired(s.config), widgetHeaders(origin));
+		if (!(await s.limits.allow(`chat_${visitor(clientIp(c))}`, 20, 300))) {
+			return fail(c, 429, "You're sending messages quickly. Please wait a few minutes.", origin);
 		}
 		const list = input !== null && typeof input === 'object' && Array.isArray((input as { messages?: unknown }).messages) ? (input as { messages: unknown[] }).messages : [];
 		const messages: ChatMessage[] = [];
@@ -430,10 +440,6 @@ export function createApp(deps: AppDeps): Hono {
 		}
 		if (!messages.length || messages[messages.length - 1].role !== 'user') {
 			return fail(c, 400, 'Send at least one message from the visitor.', origin);
-		}
-		const unagreed = agreementMissing(c, s, input, origin);
-		if (unagreed) {
-			return unagreed;
 		}
 		const page = input !== null && typeof input === 'object' && typeof (input as { page?: unknown }).page === 'string' ? (input as { page: string }).page : '';
 		const sessionId = input !== null && typeof input === 'object' && typeof (input as { conversation?: unknown }).conversation === 'string' ? (input as { conversation: string }).conversation : '';
@@ -591,16 +597,11 @@ export function createApp(deps: AppDeps): Hono {
 		if (origin === null) {
 			return fail(c, 403, "This endpoint is for this website's own widget.", null);
 		}
-		const raw = await c.req.text();
-		let input: unknown = null;
-		try {
-			input = Buffer.byteLength(raw) <= 1024 && raw !== '' ? JSON.parse(raw) : null;
-		} catch {
-			input = null;
-		}
-		const unagreed = agreementMissing(c, s, input, origin);
-		if (unagreed) {
-			return unagreed;
+		if (s.config.privacy?.require_ack) {
+			const raw = await c.req.text();
+			let input: unknown = null;
+			try { if (Buffer.byteLength(raw) <= 1024) input = JSON.parse(raw); } catch { /* missing acknowledgment */ }
+			if (!acknowledged(s.config, input)) return json(c, 409, noticeRequired(s.config), widgetHeaders(origin));
 		}
 		const unavailable = "Voice isn't available right now. Please use the chat instead.";
 		if (!(await s.limits.allow(`voice_${visitor(clientIp(c))}`, 4, 600))
@@ -695,10 +696,8 @@ export function createApp(deps: AppDeps): Hono {
 		if (body === null || typeof body !== 'object' || Array.isArray(body)) {
 			return fail(c, 400, 'Send the visitor email and a short summary.', origin);
 		}
-		const unagreed = agreementMissing(c, s, body, origin);
-		if (unagreed) {
-			return unagreed;
-		}
+		// A lead from a call carries the same agreement; an owner may require it while the call is on.
+		if (!acknowledged(s.config, body)) return json(c, 409, noticeRequired(s.config), widgetHeaders(origin));
 		const record = body as Record<string, unknown>;
 		const result = await submitLead(leadDeps(s), {
 			email: record.email,
@@ -723,6 +722,7 @@ export function createApp(deps: AppDeps): Hono {
 			chat: config.chat,
 			privacyNotice: config.privacy?.privacy_notice.trim() || '',
 			requireAck: config.privacy?.require_ack === true,
+			noticeVersion: noticeVersion(config),
 			voice: voiceReady(current(c)),
 			position: widgetPosition(config.position || env.DOORMAN_POSITION),
 			invite: config.invite.enabled ? { text: config.invite.text, delay: config.invite.delay } : null,

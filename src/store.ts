@@ -80,8 +80,8 @@ export const SCHEMA = [
 	`CREATE INDEX IF NOT EXISTS leads_site ON leads (site, created_at)`,
 	// Existing saved leads start open, including leads already forwarded by email.
 	`DO $$ BEGIN
-		IF NOT EXISTS (SELECT FROM pg_attribute WHERE attrelid='leads'::regclass
-			AND attname='inbox_version' AND NOT attisdropped) THEN
+		IF (SELECT count(*) FROM pg_attribute WHERE attrelid='leads'::regclass
+			AND attname IN ('resolved_at','inbox_version') AND NOT attisdropped) < 2 THEN
 			ALTER TABLE leads ADD COLUMN IF NOT EXISTS resolved_at bigint NOT NULL DEFAULT 0,
 				ADD COLUMN IF NOT EXISTS inbox_version integer NOT NULL DEFAULT 0;
 		END IF;
@@ -198,7 +198,8 @@ const MIGRATE_LOCK = 0x646f6f72;
 export async function migrate(db: Db): Promise<void> {
 	const run = async (d: Db) => {
 		for (const statement of SCHEMA) {
-			await d.run(statement);
+			// Preserve DDL errors, including a unique violation that run() would translate to 0.
+			await d.all(statement);
 		}
 	};
 	await (db.locked ? db.locked(MIGRATE_LOCK, run) : run(db));

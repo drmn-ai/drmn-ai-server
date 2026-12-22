@@ -1,12 +1,22 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { testApp, SITE } from './helpers.ts';
+import { migrate } from '../src/store.ts';
 
 const key = 'only-for-test-'.repeat(3);
 const env = { DOORMAN_CONTROL_KEY: key, DOORMAN_CONTROL_HOSTS: SITE.domain };
 const headers = { Authorization: 'Bearer ' + key };
 const path = '/v1/console/records?site=' + SITE.domain;
 const domain = SITE.domain;
+
+test('overlapping migration attempts leave the Inbox index usable and preserve existing leads', async () => {
+	const { db } = await testApp({ env });
+	await db.run("INSERT INTO leads(site,email,summary,channel,created_at,delivered) VALUES (?,'old@example.test','test','voice',1,1)", [SITE.id]);
+	await Promise.all([migrate(db), migrate(db), migrate(db)]);
+	const [row] = await db.all(`SELECT resolved_at::text AS at, inbox_version, delivered,
+		to_regclass('leads_open') IS NOT NULL AS indexed FROM leads WHERE site=?`, [SITE.id]);
+	assert.deepEqual(row, { at: '0', inbox_version: 0, delivered: 1, indexed: true });
+});
 
 test('visitor records require managed write access and a matching site', async () => {
 	const { call } = await testApp({ env });
