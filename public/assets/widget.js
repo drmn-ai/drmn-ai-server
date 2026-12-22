@@ -101,7 +101,7 @@ header button { background: transparent; color: #fff; font-size: 22px; line-heig
 .card:focus-visible { outline: 2px solid var(--fd); outline-offset: 2px; }
 .actions { align-self: flex-start; }
 .actions button.cart:disabled { cursor: default; opacity: .6; }
-.actions button.cart, .actions button.resume { background: var(--fd); color: #fff; border-radius: 999px; padding: 8px 14px; font-weight: 600; }
+.actions button.cart, .actions button.resume, .actions button.draft { background: var(--fd); color: #fff; border-radius: 999px; padding: 8px 14px; font-weight: 600; }
 .actions a.book { display: inline-block; background: var(--fd); color: #fff; border-radius: 999px; padding: 8px 14px; font-weight: 600; text-decoration: none; }
 .reqform { align-self: stretch; background: #fff; border: 1px solid #e5e7eb; border-radius: 14px; padding: 12px; display: flex; flex-direction: column; gap: 8px; }
 .reqform label { display: flex; flex-direction: column; gap: 3px; font-size: 13px; color: #374151; }
@@ -503,7 +503,15 @@ form svg { width: 18px; height: 18px; }
 						// Keep both when the visitor has started another message meanwhile, the refused one first.
 						if ( this.input ) {
 							const draft = this.input.value.trim();
-							this.input.value = draft ? last.content + '\n' + draft : last.content;
+							const combined = draft ? last.content + '\n' + draft : last.content;
+							if ( ! draft || combined.length <= this.input.maxLength ) {
+								this.input.value = combined;
+							} else {
+								// Assigning .value bypasses maxlength. Keep a second draft
+								// available separately so a resend cannot silently truncate it.
+								this.input.value = last.content;
+								this.holdDraft( draft );
+							}
 						}
 					}
 					this.busy = false;
@@ -1668,6 +1676,27 @@ form svg { width: 18px; height: 18px; }
 				return;
 			}
 			this.offerResume( recap, muted );
+		}
+
+		/** Keep an unsent draft out of history and page storage. Only the visitor can restore it. */
+		holdDraft( draft ) {
+			const row = document.createElement( 'div' );
+			row.className = 'actions';
+			const button = document.createElement( 'button' );
+			button.type = 'button';
+			button.className = 'draft';
+			button.textContent = t.restoreDraft || 'Restore other draft';
+			button.addEventListener( 'click', () => {
+				if ( this.agree ) { this.agree.focus(); return; }
+				const current = this.input.value;
+				this.input.value = draft;
+				draft = current;
+				if ( ! draft.trim() ) { row.remove(); }
+				this.input.focus();
+			} );
+			row.appendChild( button );
+			this.log.appendChild( row );
+			this.log.scrollTop = this.log.scrollHeight;
 		}
 
 		/** Shows "Continue the call", which starts the call again on a tap, still muted if it was. */
