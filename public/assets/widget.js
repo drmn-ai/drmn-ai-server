@@ -337,7 +337,8 @@ form svg { width: 18px; height: 18px; }
 			button.type = 'button';
 			button.textContent = t.agree || 'I agree';
 			this.agree = button;
-			form.inert = true;
+			// During a call the form keeps Stop and Mute working; only what needs agreement waits.
+			form.inert = ! this.call;
 			button.addEventListener( 'click', () => {
 				this.agree = null;
 				// Sent with each request, so the server knows this visitor agreed in this page.
@@ -1958,6 +1959,11 @@ form svg { width: 18px; height: 18px; }
 					} ),
 				} );
 				const body = await res.json();
+				if ( this.needsAgreement( res, body ) ) {
+					// The owner turned the requirement on during this call. The doorman can try again once the visitor agrees.
+					return { ok: false, saved: false, delivered: false, agreement_required: true,
+						message: 'Not saved yet. The visitor must first press I agree under the site notice shown in the chat, then you can try again.' };
+				}
 				data = body && typeof body === 'object' ? body : data;
 			} catch ( err ) {}
 			this.noteLead( data );
