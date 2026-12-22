@@ -353,6 +353,23 @@ export function createApp(deps: AppDeps): Hono {
 		return json(c, status, { message }, origin ? widgetHeaders(origin) : {});
 	}
 
+	/**
+	 * When the site asks visitors to agree to its notice, chat, calls and call leads need the widget's
+	 * `agreed` flag. A page loaded before the owner turned it on sends none, so it gets the notice back
+	 * (428) instead of a reply. The flag only says the widget showed the notice and the visitor pressed
+	 * "I agree" in that page; it is not proof of anything else.
+	 */
+	function agreementMissing(c: Context, s: { config: SiteConfig }, input: unknown, origin: string): Response | null {
+		const privacy = s.config.privacy;
+		if (privacy?.require_ack !== true || !privacy.privacy_notice.trim()) {
+			return null;
+		}
+		if (input !== null && typeof input === 'object' && (input as { agreed?: unknown }).agreed === true) {
+			return null;
+		}
+		return json(c, 428, { error: 'agreement_required', message: 'Please read the notice and press I agree to continue.', notice: privacy.privacy_notice.trim() }, widgetHeaders(origin));
+	}
+
 	app.options('/v1/*', (c) => {
 		const origin = allowedOrigin(c);
 		if (origin === null) {
@@ -413,6 +430,10 @@ export function createApp(deps: AppDeps): Hono {
 		}
 		if (!messages.length || messages[messages.length - 1].role !== 'user') {
 			return fail(c, 400, 'Send at least one message from the visitor.', origin);
+		}
+		const unagreed = agreementMissing(c, s, input, origin);
+		if (unagreed) {
+			return unagreed;
 		}
 		const page = input !== null && typeof input === 'object' && typeof (input as { page?: unknown }).page === 'string' ? (input as { page: string }).page : '';
 		const sessionId = input !== null && typeof input === 'object' && typeof (input as { conversation?: unknown }).conversation === 'string' ? (input as { conversation: string }).conversation : '';
@@ -570,6 +591,17 @@ export function createApp(deps: AppDeps): Hono {
 		if (origin === null) {
 			return fail(c, 403, "This endpoint is for this website's own widget.", null);
 		}
+		const raw = await c.req.text();
+		let input: unknown = null;
+		try {
+			input = Buffer.byteLength(raw) <= 1024 && raw !== '' ? JSON.parse(raw) : null;
+		} catch {
+			input = null;
+		}
+		const unagreed = agreementMissing(c, s, input, origin);
+		if (unagreed) {
+			return unagreed;
+		}
 		const unavailable = "Voice isn't available right now. Please use the chat instead.";
 		if (!(await s.limits.allow(`voice_${visitor(clientIp(c))}`, 4, 600))
 			|| !(await s.limits.allow(`voice_${Limits.today()}`, s.config.limits.daily_voice, 86400))) {
@@ -662,6 +694,10 @@ export function createApp(deps: AppDeps): Hono {
 		}
 		if (body === null || typeof body !== 'object' || Array.isArray(body)) {
 			return fail(c, 400, 'Send the visitor email and a short summary.', origin);
+		}
+		const unagreed = agreementMissing(c, s, body, origin);
+		if (unagreed) {
+			return unagreed;
 		}
 		const record = body as Record<string, unknown>;
 		const result = await submitLead(leadDeps(s), {

@@ -489,6 +489,12 @@ The ordinary console snapshot excludes visitor records. **Write-enabled console 
 - `export` requires a string `id` and returns one record with its site and kind. Agent exports include context and ordered events, excluding internal locks and session keys.
 - `delete` requires a string `id` and an explicit `confirm` string in the form `<agent-domain>/<kind>/<id>`. It removes only that lead or one closed, idle conversation with its events and request tracking. Separate leads, child conversations, sessions and downstream copies remain. Never log request bodies or exports. No bulk operation is exposed.
 
+#### Visitor notice
+
+A managed site can publish `privacy_notice` (up to 300 characters) and `require_ack`. The widget shows the notice above the form. With `require_ack`, chat and calls wait until the visitor presses I agree in that page. Agreement is not stored, so each new page asks again.
+
+The server enforces it too. While `require_ack` is on, `POST /v1/chat`, `POST /v1/voice/session` and `POST /v1/leads` need `"agreed": true` in the JSON body. Without it they return HTTP 428 with `error: "agreement_required"` and the `notice` text, and no reply, call or lead is created. A page that loaded before the owner turned the requirement on gets that answer, and the current widget then shows the notice and asks the visitor to agree. The flag only records that the widget showed the notice and the visitor pressed I agree. Anyone calling the API directly can send it, so it is not proof of consent.
+
 #### Resolved-lead expiry
 
 Expiry is off unless the site owner publishes `resolved_days` of 30, 90, 180 or 365 for a managed site. The deployment value is always 0, so a site outside `DOORMAN_CONTROL_HOSTS`, or with no control key, never expires leads, even if an older saved setting is still stored. Turning publishing off with `DOORMAN_PUBLISH` keeps the published interval in force.

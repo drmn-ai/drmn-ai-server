@@ -170,3 +170,30 @@ test('one site failing to expire leads does not stop the other sites or the dail
 	assert.equal((await db.all('SELECT * FROM leads')).length,0);
 	assert.equal((await db.all("SELECT * FROM kv WHERE k='stale'")).length,0);
 });
+
+test('a published agreement requirement is enforced by the server, also for a page loaded before it', async () => {
+	const { call } = await testApp({ sites: [SITE, other], env });
+	const origin = { Origin: SITE.origins[0] };
+	const messages = [{ role: 'user', content: 'Hi' }];
+	const lead = { email: 'a@example.test', summary: 'Call me back', channel: 'voice' };
+	// Off by default: nothing changes for widgets that send no flag.
+	assert.equal((await call('POST', '/v1/chat', { messages }, origin)).status, 200);
+	assert.equal((await call('POST', '/v1/voice/session', {}, origin)).status, 200);
+	const save = await call('POST', '/v1/console', { changes: { privacy_notice: 'Chats are processed by AI.', require_ack: true }, revision: 0 }, { Authorization: 'Bearer ' + key });
+	assert.equal(save.status, 200);
+	for (const [path, body] of [['/v1/chat', { messages }], ['/v1/voice/session', {}], ['/v1/leads', lead]] as const) {
+		const refused = await call('POST', path, body, origin);
+		assert.equal(refused.status, 428, path);
+		assert.equal(refused.json.error, 'agreement_required');
+		assert.equal(refused.json.notice, 'Chats are processed by AI.');
+		assert.equal(refused.headers.get('access-control-allow-origin'), SITE.origins[0]);
+		assert.equal((await call('POST', path, { ...body, agreed: 'yes' }, origin)).status, 428, path);
+		assert.notEqual((await call('POST', path, { ...body, agreed: true }, origin)).status, 428, path);
+	}
+	// A notice without the requirement asks for nothing.
+	assert.equal((await call('POST', '/v1/console', { changes: { privacy_notice: 'Chats are processed by AI.', require_ack: false }, revision: 1 }, { Authorization: 'Bearer ' + key })).status, 200);
+	assert.equal((await call('POST', '/v1/chat', { messages }, origin)).status, 200);
+	// The other site is not affected.
+	const otherOrigin = { Origin: other.origins[0], Host: other.domain };
+	assert.notEqual((await call('POST', '/v1/chat', { messages }, otherOrigin)).status, 428);
+});

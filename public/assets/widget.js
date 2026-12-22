@@ -184,33 +184,7 @@ form svg { width: 18px; height: 18px; }
 
 			// Agreement belongs to this instance only. Do not persist it or auto-send a queued question.
 			if ( cfg.privacyNotice ) {
-				const form = this.form;
-				const notice = document.createElement( 'div' );
-				notice.className = 'privacy';
-				const copy = document.createElement( 'p' );
-				copy.textContent = cfg.privacyNotice;
-				notice.appendChild( copy );
-				form.before( notice );
-				if ( cfg.requireAck ) {
-					const button = document.createElement( 'button' );
-					button.type = 'button';
-					button.textContent = t.agree || 'I agree';
-					this.agree = button;
-					form.inert = true;
-					button.addEventListener( 'click', () => {
-						this.agree = null;
-						form.inert = false;
-						notice.remove();
-						( this.input || this.talk ).focus();
-						// A call that was on before this page waits for an explicit tap, never starts by itself here.
-						const resume = this.pendingResume;
-						this.pendingResume = null;
-						if ( resume && ! this.call ) {
-							this.offerResume( resume.recap, resume.muted );
-						}
-					} );
-					notice.appendChild( button );
-				}
+				this.showNotice( cfg.privacyNotice, cfg.requireAck === true );
 			}
 
 			const launch = root.querySelector( '.launch' );
@@ -337,6 +311,63 @@ form svg { width: 18px; height: 18px; }
 			}
 		}
 
+		/**
+		 * Shows the site's visitor notice above the form. With `require`, chat and calls wait for "I agree".
+		 * The server also asks for it, for a page loaded before the owner turned it on.
+		 */
+		showNotice( text, require ) {
+			if ( this.agree || ! text ) {
+				return;
+			}
+			const form = this.form;
+			if ( this.notice ) {
+				this.notice.remove();
+			}
+			const notice = ( this.notice = document.createElement( 'div' ) );
+			notice.className = 'privacy';
+			const copy = document.createElement( 'p' );
+			copy.textContent = text;
+			notice.appendChild( copy );
+			form.before( notice );
+			if ( ! require ) {
+				return;
+			}
+			this.agreed = false;
+			const button = document.createElement( 'button' );
+			button.type = 'button';
+			button.textContent = t.agree || 'I agree';
+			this.agree = button;
+			form.inert = true;
+			button.addEventListener( 'click', () => {
+				this.agree = null;
+				// Sent with each request, so the server knows this visitor agreed in this page.
+				this.agreed = true;
+				form.inert = false;
+				notice.remove();
+				this.notice = null;
+				( this.input || this.talk ).focus();
+				// A call that was on before this page waits for an explicit tap, never starts by itself here.
+				const resume = this.pendingResume;
+				this.pendingResume = null;
+				if ( resume && ! this.call ) {
+					this.offerResume( resume.recap, resume.muted );
+				}
+			} );
+			notice.appendChild( button );
+		}
+
+		/** The server answers 428 with the notice when the visitor has not agreed in this page. */
+		needsAgreement( res, data ) {
+			if ( res.status !== 428 || ! data || typeof data.notice !== 'string' || ! data.notice.trim() ) {
+				return false;
+			}
+			this.showNotice( data.notice.trim().slice( 0, 300 ), true );
+			if ( this.agree ) {
+				this.agree.focus();
+			}
+			return true;
+		}
+
 		/** Hides the invite for the rest of the visit. */
 		dropInvite() {
 			if ( this.inviteTimer ) {
@@ -449,6 +480,23 @@ form svg { width: 18px; height: 18px; }
 					body: JSON.stringify( body ),
 				} );
 				const data = await res.json();
+				if ( this.needsAgreement( res, data ) ) {
+					// Not sent: give the visitor's words back so they can send them once they agree.
+					typing.remove();
+					const last = this.history[ this.history.length - 1 ];
+					if ( last && last.role === 'user' && last.content === messages[ messages.length - 1 ].content ) {
+						this.history.pop();
+						const mine = Array.from( this.log.querySelectorAll( '.msg.me' ) ).pop();
+						if ( mine && mine.textContent === last.content ) {
+							mine.remove();
+						}
+						if ( this.input && ! this.input.value ) {
+							this.input.value = last.content;
+						}
+					}
+					this.busy = false;
+					return;
+				}
 				const reply = data.reply || data.message || t.error;
 				typing.className = 'msg bot';
 				typing.textContent = '';
@@ -563,8 +611,12 @@ form svg { width: 18px; height: 18px; }
 				this.setMuted( call, true );
 			}
 			try {
-				const res = await fetch( cfg.rest + 'voice/session', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' } );
+				const res = await fetch( cfg.rest + 'voice/session', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: this.agreed ? '{"agreed":true}' : '{}' } );
 				const data = await res.json();
+				if ( this.call === call && this.needsAgreement( res, data ) ) {
+					status.remove();
+					return this.endCall( true );
+				}
 				if ( res.ok && data && data.provider === 'vapi' ) {
 					// The server has already created this call, so a visitor who leaves from here on still hangs it up.
 					call.provider = 'vapi';
@@ -1329,6 +1381,9 @@ form svg { width: 18px; height: 18px; }
 		/** The chat request, with the page's targets so the reply can show one of them. */
 		chatBody( messages ) {
 			const body = { messages: messages, conversation: this.chatId, page: location.href };
+			if ( this.agreed ) {
+				body.agreed = true;
+			}
 			const list = pageActions( document, location );
 			this.chatTargets = new Map( list.map( ( a ) => [ a.id, a ] ) );
 			if ( list.length ) {
@@ -1899,6 +1954,7 @@ form svg { width: 18px; height: 18px; }
 						summary: args.summary || '',
 						page: location.href,
 						channel: 'voice',
+						...( this.agreed ? { agreed: true } : {} ),
 					} ),
 				} );
 				const body = await res.json();
