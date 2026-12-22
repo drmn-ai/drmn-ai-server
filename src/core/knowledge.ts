@@ -351,18 +351,23 @@ async function getOnSite(address: string, website: URL, get: typeof safeGet, max
 }
 
 /** The sitemaps robots.txt lists, read as https on the site. All of them together make the sitemap. */
-async function robotsSitemaps(website: URL, get: typeof safeGet): Promise<string[]> {
+async function robotsSitemaps(website: URL, get: typeof safeGet): Promise<{ roots: string[]; truncated: boolean }> {
 	const roots: string[] = [];
+	let truncated = false;
 	const robots = await getOnSite(new URL('/robots.txt', website).href, website, get, 200_000, 'text/plain');
 	if (robots !== null && robots.status === 200) {
 		for (const m of robots.body.matchAll(/^\s*sitemap\s*:\s*(\S+)/gim)) {
 			const url = onSite(m[1], website);
-			if (url !== null && !roots.includes(url) && roots.length < 5) {
-				roots.push(url);
+			if (url !== null && !roots.includes(url)) {
+				if (roots.length < 5) {
+					roots.push(url);
+				} else {
+					truncated = true;
+				}
 			}
 		}
 	}
-	return roots;
+	return { roots, truncated };
 }
 
 /**
@@ -409,7 +414,10 @@ export async function readSitemap(website: string, get: typeof safeGet = safeGet
 		return true;
 	};
 	let found = false;
-	for (const root of await robotsSitemaps(site, get)) {
+	const listed = await robotsSitemaps(site, get);
+	// Sitemaps past the cap are not read, so the list is not the whole site.
+	missed = listed.truncated;
+	for (const root of listed.roots) {
 		if (await read(root)) {
 			found = true;
 		} else {
@@ -452,6 +460,9 @@ export async function crawl(db: Db, site: string, website: string, get: typeof s
 			if (response === null || response.status !== 200) {
 				failed.push(url);
 				continue;
+			}
+			if (skip.has(pagePath(response.url))) {
+				continue; // It redirects to a page the owner left out: drop it too.
 			}
 			const page = readPage(response.body);
 			if (isPlaceholder(page.body)) {

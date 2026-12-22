@@ -247,3 +247,27 @@ test('every sitemap robots.txt lists is read, and a child sitemap that fails to 
 	await crawl(db, 'two', 'https://two.test/', redirectingGet(index, {}));
 	assert.equal(await count(), 3);
 });
+
+test('a page that redirects to a skipped page is left out, and more than five robots.txt sitemaps turn pruning off', async () => {
+	const { db } = await freshDb();
+	const count = async (site: string) => (await db.all('SELECT count(*)::int AS n FROM pages WHERE site = ?', [site]))[0].n;
+	const moved = {
+		'https://moved.test/sitemap.xml': '<urlset><url><loc>https://moved.test/</loc></url><url><loc>https://moved.test/old/</loc></url></urlset>',
+		'https://moved.test/': HOME,
+		'https://moved.test/private/': SERVICES,
+	};
+	await crawl(db, 'moved', 'https://moved.test/', redirectingGet(moved, { 'https://moved.test/old/': 'https://moved.test/private/' }), { about: '', skip_pages: ['/private/'] });
+	assert.equal(await count('moved'), 1);
+
+	const many: Record<string, string> = { 'https://many.test/': HOME };
+	let robots = '';
+	for (let i = 1; i <= 6; i++) {
+		robots += `Sitemap: https://many.test/s${i}.xml\n`;
+		many[`https://many.test/s${i}.xml`] = `<urlset><url><loc>https://many.test/p${i}/</loc></url></urlset>`;
+		many[`https://many.test/p${i}/`] = SERVICES;
+	}
+	await db.run('INSERT INTO pages(site,url,title,description,body,lang,fetched_at) VALUES (?,?,?,?,?,?,?)', ['many', 'https://many.test/p6/', 'P6', '', 'Page six', 'en', 0]);
+	await crawl(db, 'many', 'https://many.test/', redirectingGet({ ...many, 'https://many.test/robots.txt': robots }, {}));
+	// Five sitemaps are read; the page from the sixth stays.
+	assert.equal(await count('many'), 7); // the home page, five read, and the sixth's page kept
+});
