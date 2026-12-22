@@ -1183,8 +1183,10 @@ form svg { width: 18px; height: 18px; }
 			const source = call.ctx.createMediaStreamSource( call.stream );
 			const mic = new AudioWorkletNode( call.ctx, 'doorman-ai-mic' );
 			mic.port.onmessage = ( e ) => {
-				if ( this.call === call && ! call.muted ) {
-					onAudio( e.data );
+				if ( this.call === call ) {
+					// Muted, the provider still hears silence, so its voice detection ends the visitor's turn.
+					// The zero-filled frames carry nothing from the microphone.
+					onAudio( call.muted ? new ArrayBuffer( e.data.byteLength ) : e.data );
 				}
 			};
 			source.connect( mic );
