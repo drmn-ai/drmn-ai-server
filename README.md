@@ -17,7 +17,7 @@ Apache License 2.0. See [LICENSE](LICENSE). Copyright 2026 Arnaud Budkiewicz.
 ## Architecture
 
 - **The site** stays on its own domain. A script tag at the end of `<body>` loads the widget from the agent host. There is no `embed.js` file to copy. The server generates it.
-- **This service** answers on the agent subdomain (`agent.example.com` in the example). It reads public pages from `{website}/sitemap.xml`, answers visitors and personal agents from those pages, and serves `/.well-known/poppy.json` on the agent host. `organization.domain` on that document is the agent host.
+- **This service** answers on the agent subdomain (`agent.example.com` in the example). It reads public pages from the site's sitemaps (see [Crawl](#crawl)), answers visitors and personal agents from those pages, and serves `/.well-known/poppy.json` on the agent host. `organization.domain` on that document is the agent host.
 - **Vercel** runs it. `vercel.json` builds with `npm ci` and `npm run typecheck`, serves `public/`, and sends every path except `/assets/*` to `api/index.ts` (60s). `api/maintain.ts` is a private scheduled function with no public URL. It runs at 10:17 UTC (`17 10 * * *`): recrawl, close conversations idle for a day, delete closed ones after 90 days, delete resolved leads past the interval a managed site published (see [Resolved-lead expiry](#resolved-lead-expiry)), and drop expired cache rows. `npm run maintain` runs the same job by hand or on another host.
 - **Postgres** holds sessions, conversations, pages, captured leads, and rate-limit counters. The driver uses `prepare: false`, so a pooled URL works. Tables are created on the first request and by `npm run migrate`. There is no migrations directory. The schema is `SCHEMA` in `src/store.ts`.
 
@@ -185,14 +185,14 @@ Five captures per 10 minutes and twenty per day, per visitor, plus twenty per da
 
 If `DOORMAN_SITES` is not valid, the server does not start: the error names the site and the field. A one-line JSON value is easiest to paste into the Vercel dashboard (Project, Settings, Environment Variables), as the value itself with no quotes around it. Keys stay in their own variables; never put a key in `DOORMAN_SITES`. Redeploy after you change it.
 
-The crawler reads every URL in `{website}/sitemap.xml` on that same host. A sitemap index is followed one level, up to 20 child sitemaps, and at most 150 page URLs. If the sitemap is missing or not HTTP 200, the only page read is the `website` URL. It does not fetch `llms.txt`. Page text comes from the HTML (title, meta description, and the visible body), capped at 30,000 characters. Matching is keyword search.
+<a id="crawl"></a>The crawler reads every sitemap that `{website}/robots.txt` lists (up to five), combined. When none of them loads, it tries `/sitemap.xml`, `/sitemap_index.xml` and `/wp-sitemap.xml`, in that order, so WordPress core's sitemap and Yoast's are found. Sitemaps and pages follow up to three redirects that stay on the site (with or without `www.`); a redirect to another site is refused. On an https site, on-site `http://` addresses are read as `https://`. A sitemap index is followed one level, up to 20 child sitemaps, and at most 150 page URLs. Child sitemaps for attachments, authors, categories, tags and post formats are skipped, since those archive pages repeat the posts. If no sitemap loads, the only page read is the `website` URL. It does not fetch `llms.txt`. Page text comes from the HTML (title, meta description, and the visible body), capped at 30,000 characters. Matching is keyword search.
 
 ```sh
 npm run migrate
 npm run crawl -- example
 ```
 
-Output looks like `example: 12 pages read`. A page that leaves the sitemap is deleted. A fetch that fails is kept.
+Output looks like `example: 12 pages read`. A page that leaves the sitemap is deleted, but only after a complete read: if `robots.txt` cannot be read (a 429, a 5xx or no answer), lists more than five sitemaps, or a listed sitemap or child sitemap fails to load, nothing is deleted on that run. A fetch that fails is kept.
 
 ## Order lookup
 
@@ -501,7 +501,7 @@ Expiry is off unless the site owner publishes `resolved_days` of 30, 90, 180 or 
 
 Once an interval is published, the next daily maintenance run permanently deletes every resolved lead of that site whose `resolved_at` is at least that many days old. Open leads are never expired, and reopening a lead stops its clock. A lead can be resolved without ever being delivered by email or webhook, and resolving it does not forward it. After deletion its detail and export are gone from the server; only copies already sent by email or webhook, and backups, remain. Export or forward anything you need before you resolve it. Restoring management reactivates any saved interval. To stop expiry for a site, publish `resolved_days` as 0 before removing it from management: a maintenance run already under way keeps the management list it started with until it ends. Each run reports the number deleted per site. A failure for one site does not stop the others or the rest of the cleanup. The Node job reports `expiry_error` for a failed expiry and exits with a nonzero status.
 
-POST `/v1/console/refresh` with the target site and the standard published preview payload to refresh indexed public pages with no settings changes. Limited to once a minute per site. A manual scan preserves old pages on a partial crawl. Daily maintenance continues to reconcile the index.
+POST `/v1/console/refresh` with the target site and the standard published preview payload to refresh indexed public pages with no settings changes. Limited to once a minute per site. Like the daily run, it removes pages that left the sitemap only after a complete read, and keeps them on a partial one. The answer includes `indexed`, the number of pages indexed after the refresh.
 
 ### Optional WordPress profile library
 
