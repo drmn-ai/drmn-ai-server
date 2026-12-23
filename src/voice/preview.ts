@@ -9,14 +9,14 @@ import type { Db, Cache } from '../store.ts';
 import { grantDeepgramToken, deepgramProtocols, deepgramSettings, DEEPGRAM_SAMPLE_RATE } from './deepgram.ts';
 import { geminiTools, realtimeSession } from './realtime.ts';
 import { vapiSession } from './vapi.ts';
-import { voiceSample } from './samples.ts';
+import { voiceSample, type OpenAISampleSocket } from './samples.ts';
 
 const search = {
 	type:'function' as const, name:'search_site', description:'Search public pages of this website for the answer.',
 	parameters:{ type:'object', properties:{ query:{ type:'string', description:'A few keywords' } }, required:['query'] },
 };
 
-type PreviewDeps = {db:Db; cache:Cache; post?:typeof postJson; sampleFetch?:typeof fetch};
+type PreviewDeps = {db:Db; cache:Cache; post?:typeof postJson; sampleFetch?:typeof fetch; sampleSocket?:OpenAISampleSocket};
 export async function voicePreview(site:SiteConfig, input:Record<string,unknown>, deps:PreviewDeps,
 	env:Record<string,string | undefined>, override?:string) {
 	const { action, revision, mode } = input;
@@ -32,7 +32,7 @@ export async function voicePreview(site:SiteConfig, input:Record<string,unknown>
 	if (action === 'sample') {
 		if (provider === 'vapi') return reply({outcome:'unavailable'});
 		if (!await limits.allow('voice_sample',24,300) || !await limits.allow('voice_sample_daily',120,86400)) return limited();
-		return reply(await voiceSample(provider,voice,key,deps.sampleFetch));
+		return reply(await voiceSample(provider,voice,key,deps.sampleFetch,deps.sampleSocket));
 	}
 	const knowledge = new SiteKnowledge(deps.db,site.id,site.name,site.website,{about:site.about,skip_pages:site.skip_pages});
 	if (action === 'search') {

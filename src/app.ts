@@ -43,6 +43,7 @@ export interface AppDeps {
 	post?: typeof postJson;
 	agentFetch?: Transport;
 	sampleFetch?: typeof fetch;
+	sampleSocket?: import('./voice/samples.ts').OpenAISampleSocket;
 }
 
 const MAX_BODY = 262144;

@@ -45,7 +45,32 @@ test('samples send fixed text only and calls get scoped credentials and read-onl
 		return new Response('ID3-fake');
 	};
 	const post=async()=>({status:200,headers:new Headers(),body:JSON.stringify({value:'temporary',access_token:'temporary',name:'temporary'})});
-	const {call}=await testApp({env, sampleFetch, post});
+	const sampleSocket = (url: string, headers: Record<string, string>) => {
+		calls.push(url);
+		assert.equal(new URL(url).searchParams.get('model'), 'gpt-realtime-2.1-mini');
+		assert.deepEqual(headers, { Authorization: 'Bearer test-openai' });
+		const socket = new EventTarget();
+		const message = (data: unknown) => socket.dispatchEvent(new MessageEvent('message', { data: JSON.stringify(data) }));
+		queueMicrotask(() => socket.dispatchEvent(new Event('open')));
+		return Object.assign(socket, {
+			close() {},
+			send(data: string) {
+				const req = JSON.parse(data);
+				assert.equal(req.type, 'response.create');
+				assert.equal(req.response.conversation, 'none');
+				assert.equal(req.response.audio.output.voice, 'cedar');
+				assert.match(data, /Thanks for stopping by/);
+				assert.doesNotMatch(data, /private words/);
+				queueMicrotask(() => {
+					message({ type:'response.created', response:{id:'sample'} });
+					message({ type:'response.output_audio.delta', response_id:'other', delta:'AQI=' });
+					message({ type:'response.output_audio.delta', response_id:'sample', delta:'AAAAAA==' });
+					message({ type:'response.done', response:{id:'sample',status:'completed'} });
+				});
+			},
+		}) as unknown as WebSocket;
+	};
+	const {call}=await testApp({env, sampleFetch, sampleSocket, post});
 	for(const [voice_provider,voice_name,voice_model,host] of [
 		['xai','ara','grok-voice-3.0','api.x.ai'],
 		['openai','cedar','gpt-realtime-1.5','api.openai.com'],
@@ -55,8 +80,15 @@ test('samples send fixed text only and calls get scoped credentials and read-onl
 		const draft={...body,changes:{voice_provider,voice_name,voice_model}};
 		const sample=await call('POST',path,{...draft,action:'sample',text:'private words'},auth);
 		assert.equal(sample.json.outcome,'sample',JSON.stringify(sample.json));
-		assert.equal(sample.json.type,voice_provider==='gemini'?'audio/wav':'audio/mpeg');
+		assert.equal(sample.json.type,['gemini','openai'].includes(voice_provider)?'audio/wav':'audio/mpeg');
 		assert.equal(new URL(calls.at(-1)!).hostname,host);
+		if (voice_provider === 'openai') {
+			const audio = Buffer.from(String(sample.json.audio), 'base64');
+			assert.equal(audio.toString('ascii', 0, 4), 'RIFF');
+			assert.equal(audio.readUInt32LE(24), 24000);
+			assert.equal(audio.readUInt32LE(40), 4);
+			assert.deepEqual(audio.subarray(44), Buffer.alloc(4));
+		}
 		const session=await call('POST',path,draft,auth);
 		assert.equal(session.json.outcome,'session');
 		const info=JSON.stringify(session.json.session);
