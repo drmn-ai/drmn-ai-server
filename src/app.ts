@@ -242,7 +242,9 @@ export function createApp(deps: AppDeps): Hono {
 		return doc ? json(c, 200, doc) : c.notFound();
 	});
 
-	// Manual refresh only reads the configured public site. Never remove pages on a partial crawl.
+	// Manual refresh only reads the configured public site. Like the daily run, it drops pages the
+	// sitemap no longer lists, so the count matches the site. Pages that failed to load are kept, and
+	// nothing is dropped unless the whole sitemap was read.
 	app.post('/v1/console/refresh', (c) => controls.handle(c.req.raw, c.req.header('host')?.toLowerCase() ?? '',
 		async (config, input) => {
 			const response = (status: number, result: object) => Response.json({ domain: config.domain, ...result },
@@ -251,8 +253,9 @@ export function createApp(deps: AppDeps): Hono {
 			if (await deps.cache.incr('manual_crawl_' + config.id, 60) !== 1) return response(429, {});
 			const result = await crawl(deps.db, config.id, config.website, deps.get, {
 				about: config.about, skip_pages: config.skip_pages,
-			}, false);
-			return response(200, { pages: result.pages, failed: result.failed.length });
+			});
+			const indexed = await deps.db.all('SELECT count(*)::int AS total FROM pages WHERE site = ?', [config.id]);
+			return response(200, { pages: result.pages, failed: result.failed.length, indexed: Number(indexed[0]?.total ?? 0) });
 		}));
 	app.post('/v1/console/keys', (c) => controls.handle(c.req.raw, c.req.header('host')?.toLowerCase() ?? ''));
 	app.post('/v1/console/records', (c) => controls.handle(c.req.raw, c.req.header('host')?.toLowerCase() ?? ''));

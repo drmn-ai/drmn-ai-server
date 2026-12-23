@@ -5,7 +5,7 @@
  */
 import type { Db } from '../store.ts';
 import { now } from '../store.ts';
-import { safeGet } from '../http.ts';
+import { safeGet, type HttpResponse } from '../http.ts';
 
 export interface PageHit {
 	title: string;
@@ -301,59 +301,187 @@ export function readPage(html: string): { title: string; description: string; la
 	return { title, description, lang, body: clip(body, MAX_TEXT) };
 }
 
-/** Page URLs from a sitemap or sitemap index, one level of indexes deep, on the site's own host. */
-export async function sitemapUrls(website: string, get: typeof safeGet = safeGet): Promise<string[]> {
-	const host = new URL(website).host;
-	const locs = (xml: string) => [...xml.matchAll(/<loc>\s*([^<\s]+)\s*<\/loc>/gi)].map((m) => decodeEntities(m[1]));
-	const root = await get(new URL('/sitemap.xml', website).href, 2_000_000, 15000, 'application/xml');
-	if (root === null || root.status !== 200) {
-		return [website];
+const REDIRECTS = new Set([301, 302, 303, 307, 308]);
+/** Child sitemaps of archives, authors and media: they repeat what the posts and pages already say. */
+const ARCHIVE_SITEMAP = /\/(attachment|author|category|post_tag|tag|post_format)-sitemap\d*\.xml$|\/wp-sitemap-(users|taxonomies)-/i;
+
+/** The same site: one host, with or without "www.". */
+function sameSite(url: URL, website: URL): boolean {
+	const bare = (host: string) => host.replace(/^www\./, '');
+	return bare(url.host) === bare(website.host);
+}
+
+/**
+ * An address on the site, made https when the site is https. WordPress plugins often list http://
+ * addresses in their sitemaps, and the crawler only reads https. Null for another site.
+ */
+function onSite(address: string, website: URL, base?: string): string | null {
+	try {
+		const url = new URL(address, base);
+		if (!sameSite(url, website) || (url.protocol !== 'https:' && url.protocol !== 'http:')) {
+			return null;
+		}
+		const http = url.protocol === 'http:' && website.protocol === 'https:';
+		// Keep the address as the site wrote it, so pages read before keep their row.
+		const href = base === undefined && /^https?:\/\//i.test(address) ? address : url.href;
+		return http ? href.replace(/^http:/i, 'https:') : href;
+	} catch {
+		return null;
 	}
-	const urls: string[] = [];
-	const visit = (list: string[]) => {
-		for (const url of list) {
-			try {
-				if (new URL(url).host === host && !urls.includes(url) && urls.length < MAX_PAGES) {
-					urls.push(url);
+}
+
+/**
+ * Reads an address on the site, following at most three redirects that stay on the site, such as
+ * WordPress sending /sitemap.xml to /wp-sitemap.xml or /sitemap_index.xml. `url` is where it ended.
+ */
+async function getOnSite(address: string, website: URL, get: typeof safeGet, maxBytes: number, accept: string): Promise<(HttpResponse & { url: string }) | null> {
+	let url = address;
+	for (let hop = 0; hop < 4; hop++) {
+		const response = await get(url, maxBytes, 15000, accept);
+		if (response === null || !REDIRECTS.has(response.status)) {
+			return response && { ...response, url };
+		}
+		const next = onSite(response.headers.get('location') ?? '', website, url);
+		if (next === null || next === url) {
+			return null;
+		}
+		url = next;
+	}
+	return null;
+}
+
+/** The sitemaps robots.txt lists, read as https on the site. All of them together make the sitemap. */
+async function robotsSitemaps(website: URL, get: typeof safeGet): Promise<{ roots: string[]; truncated: boolean }> {
+	const roots: string[] = [];
+	let truncated = false;
+	const robots = await getOnSite(new URL('/robots.txt', website).href, website, get, 200_000, 'text/plain');
+	// A robots.txt that could not be read may list sitemaps we never see: not the same as no file.
+	if (robots === null || robots.status === 429 || robots.status >= 500) {
+		truncated = true;
+	}
+	if (robots !== null && robots.status === 200) {
+		for (const m of robots.body.matchAll(/^\s*sitemap\s*:\s*(\S+)/gim)) {
+			const url = onSite(m[1], website);
+			if (url !== null && !roots.includes(url)) {
+				if (roots.length < 5) {
+					roots.push(url);
+				} else {
+					truncated = true;
 				}
-			} catch {
-				// Not a URL.
+			}
+		}
+	}
+	return { roots, truncated };
+}
+
+/**
+ * Page URLs from the site's sitemap, one level of sitemap indexes deep, on the site's own host.
+ * The sitemaps robots.txt lists are read together; without them, the first of /sitemap.xml,
+ * /sitemap_index.xml and /wp-sitemap.xml that loads (WordPress's included).
+ * `complete` is true only when a sitemap was read and every sitemap it names loaded too. When no
+ * sitemap could be read, the list is just the home page.
+ */
+export async function readSitemap(website: string, get: typeof safeGet = safeGet): Promise<{ urls: string[]; complete: boolean }> {
+	const site = new URL(website);
+	// One lazy scan per entry, then trim and unwrap CDATA in code: no regex backtracking on long whitespace.
+	const locs = (xml: string) => [...xml.matchAll(/<loc>([\s\S]*?)<\/loc>/gi)].map((m) => {
+		const text = m[1].trim();
+		const cdata = /^<!\[CDATA\[([\s\S]*)\]\]>$/.exec(text);
+		return cdata ? cdata[1].trim() : decodeEntities(text);
+	}).filter((loc) => loc !== '' && !/\s/.test(loc));
+	const urls: string[] = [];
+	let missed = false;
+	const visit = (list: string[]) => {
+		for (const loc of list) {
+			const url = onSite(loc, site);
+			if (url !== null && !urls.includes(url)) {
+				if (urls.length < MAX_PAGES) {
+					urls.push(url);
+				} else {
+					missed = true; // Pages past the cap are not read, so the list is not the whole site.
+				}
 			}
 		}
 	};
-	if (/<sitemapindex\b/i.test(root.body)) {
-		for (const child of locs(root.body).slice(0, 20)) {
-			if (new URL(child).host !== host) {
-				continue;
+	/** Reads one sitemap or sitemap index. False when it did not load. */
+	const read = async (root: string): Promise<boolean> => {
+		const sitemap = await getOnSite(root, site, get, 2_000_000, 'application/xml');
+		if (sitemap === null || sitemap.status !== 200 || !/<(urlset|sitemapindex)\b/i.test(sitemap.body)) {
+			return false;
+		}
+		if (/<sitemapindex\b/i.test(sitemap.body)) {
+			const children = locs(sitemap.body).filter((child) => !ARCHIVE_SITEMAP.test(child));
+			missed ||= children.length > 20;
+			for (const child of children.slice(0, 20)) {
+				const address = onSite(child, site);
+				const sub = address === null ? null : await getOnSite(address, site, get, 2_000_000, 'application/xml');
+				if (sub !== null && sub.status === 200 && /<urlset\b/i.test(sub.body)) {
+					visit(locs(sub.body));
+				} else if (address !== null) {
+					missed = true;
+				}
 			}
-			const sub = await get(child, 2_000_000, 15000, 'application/xml');
-			if (sub !== null && sub.status === 200) {
-				visit(locs(sub.body));
+		} else {
+			visit(locs(sitemap.body));
+		}
+		return true;
+	};
+	let found = false;
+	const listed = await robotsSitemaps(site, get);
+	// Sitemaps past the cap are not read, so the list is not the whole site.
+	missed ||= listed.truncated;
+	for (const root of listed.roots) {
+		if (await read(root)) {
+			found = true;
+		} else {
+			missed = true;
+		}
+	}
+	// Listed sitemaps that failed stay counted as missing, so a fallback does not make the list whole.
+	if (!found) {
+		for (const path of ['/sitemap.xml', '/sitemap_index.xml', '/wp-sitemap.xml']) {
+			if (await read(new URL(path, site).href)) {
+				found = true;
+				break;
 			}
 		}
-	} else {
-		visit(locs(root.body));
 	}
-	const home = website.replace(/\/$/, '');
-	if (!urls.some((u) => u.replace(/\/$/, '') === home)) {
+	// The home page once, whether the sitemap writes it with or without "www." or a trailing slash.
+	const key = (u: string) => u.replace(/^https?:\/\/(www\.)?/i, '').replace(/\/$/, '').toLowerCase();
+	if (!urls.some((u) => key(u) === key(website))) {
 		urls.unshift(website);
 	}
-	return urls.slice(0, MAX_PAGES);
+	if (urls.length > MAX_PAGES) {
+		missed = true;
+	}
+	return { urls: urls.slice(0, MAX_PAGES), complete: found && !missed };
+}
+
+/** Page URLs from a sitemap or sitemap index, one level of indexes deep, on the site's own host. */
+export async function sitemapUrls(website: string, get: typeof safeGet = safeGet): Promise<string[]> {
+	return (await readSitemap(website, get)).urls;
 }
 
 /** Reads the site's pages into the database. Pages that are gone from the sitemap are dropped. */
 export async function crawl(db: Db, site: string, website: string, get: typeof safeGet = safeGet, rules: KnowledgeRules = NO_RULES, prune = true): Promise<{ pages: number; failed: string[] }> {
 	const skip = skipPaths(rules.skip_pages);
-	const urls = (await sitemapUrls(website, get)).filter((url) => !skip.has(pagePath(url)));
+	const home = new URL(website);
+	// Taken before the sitemap is read: any row written at or after it may come from a newer crawl.
+	const started = now();
+	const sitemap = await readSitemap(website, get);
+	const urls = sitemap.urls.filter((url) => !skip.has(pagePath(url)));
 	const failed: string[] = [];
 	const kept: string[] = [];
 	const queue = [...urls];
 	const worker = async () => {
 		for (let url = queue.shift(); url !== undefined; url = queue.shift()) {
-			const response = await get(url, 3_000_000, 15000, 'text/html');
+			const response = await getOnSite(url, home, get, 3_000_000, 'text/html');
 			if (response === null || response.status !== 200) {
 				failed.push(url);
 				continue;
+			}
+			if (skip.has(pagePath(response.url))) {
+				continue; // It redirects to a page the owner left out: drop it too.
 			}
 			const page = readPage(response.body);
 			if (isPlaceholder(page.body)) {
@@ -370,11 +498,15 @@ export async function crawl(db: Db, site: string, website: string, get: typeof s
 		}
 	};
 	await Promise.all([worker(), worker(), worker(), worker()]);
-	if (prune && kept.length) {
+	// Drop pages only when the whole sitemap was read. Without it, or with a part missing, a page
+	// absent from the list may still be on the site.
+	if (prune && sitemap.complete && kept.length) {
 		const known = await db.all('SELECT url FROM pages WHERE site = ?', [site]);
 		for (const row of known) {
 			if (!kept.includes(String(row.url)) && !failed.includes(String(row.url))) {
-				await db.run('DELETE FROM pages WHERE site = ? AND url = ?', [site, String(row.url)]);
+				// Only rows written before this crawl began: a newer crawl, even one in the same second,
+				// writes rows at or after this start, and those stay.
+				await db.run('DELETE FROM pages WHERE site = ? AND url = ? AND fetched_at < ?', [site, String(row.url), started]);
 			}
 		}
 	}
