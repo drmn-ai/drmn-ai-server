@@ -1,14 +1,26 @@
 /** Vapi composes a transcriber, a language model and a voice per call.
  * No saved assistant, telephone number or visitor-selected destination. */
 import type { postJson } from '../http.ts';
+import { modelLifecycle, type ModelRetirement } from '../model-lifecycle.ts';
 
 export const VAPI_MODELS = new Map([
-	['gpt-4.1-mini', 'openai'], ['gpt-4o-mini', 'openai'], ['gpt-5.4-mini', 'openai'],
+	['gpt-5.4-mini', 'openai'], ['gpt-4.1-mini', 'openai'], ['gpt-4o-mini', 'openai'],
 	['claude-haiku-5-5', 'anthropic'], ['claude-sonnet-5-5', 'anthropic'],
 	['gemini-3.5-flash', 'google'], ['grok-4.3', 'xai'],
 ]);
 export const VAPI_VOICES = 'Clara Elliot Emma Godfrey Kai Layla Naina Neil Nico Sagar Savannah Sid'.split(' ');
-export const VAPI_DEFAULTS = { model: 'gpt-4.1-mini', voice: 'Clara' };
+export const VAPI_DEFAULTS = { model: 'gpt-5.4-mini', voice: 'Clara' };
+// This policy is specific to reasoning models used inside Vapi calls.
+const source = 'https://docs.vapi.ai/migrating-from-gpt-4-1#gpt-41-deprecation';
+const retirements: readonly ModelRetirement[] = [
+	{ model: 'gpt-4.1-mini', date: '2027-01-14', replacement: 'gpt-5.4-mini', source },
+	{ model: 'gpt-4o-mini', date: '2027-01-14', replacement: 'gpt-5.4-mini', source },
+];
+export const vapiLifecycle = (allowlist?: readonly string[], now = Date.now()) =>
+	retirements.map(policy => modelLifecycle(policy, model => {
+		const vendor = VAPI_MODELS.get(model);
+		return vendor && 'vapi:/call:reasoning:' + vendor;
+	}, allowlist, now));
 const api = 'https://api.vapi.ai';
 
 /** Check read access only. Discard the body without reading any assistant data. */
@@ -22,8 +34,14 @@ export async function vapiAccess(key: string, send: typeof fetch = fetch) {
 
 export async function vapiSession(post: typeof postJson, args: {
 	apiKey: string; model: string; voice: string; instructions: string; greeting: string; maxSeconds: number;
+	allowedModels?: readonly string[];
 }) {
-	const provider = VAPI_MODELS.get(args.model);
+	// Resolve before creating a call. Never retry POST /call on a timeout or
+	// provider failure: the first call may have been created or billed.
+	const lifecycle = vapiLifecycle(args.allowedModels).find(row => row.model === args.model);
+	const model = lifecycle ? lifecycle.effective : args.model;
+	if (!model) return null;
+	const provider = VAPI_MODELS.get(model);
 	if (!provider || !VAPI_VOICES.includes(args.voice) || !args.apiKey.trim() ||
 		!Number.isInteger(args.maxSeconds) || args.maxSeconds < 10) return null;
 	const maxSeconds = Math.min(args.maxSeconds, 43200);
@@ -33,7 +51,7 @@ export async function vapiSession(post: typeof postJson, args: {
 		assistant: {
 			firstMessage, maxDurationSeconds: maxSeconds,
 			transcriber: { provider: 'deepgram', model: 'nova-3', language: 'multi' },
-			model: { provider, model: args.model, messages: [{ role: 'system', content }] },
+			model: { provider, model, messages: [{ role: 'system', content }] },
 			voice: { provider: 'vapi', version: '2', voiceId: args.voice, cachingEnabled: false },
 			clientMessages: ['transcript', 'speech-update', 'user-interrupted', 'status-update', 'hang'],
 			serverMessages: [],

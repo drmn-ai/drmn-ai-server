@@ -620,6 +620,7 @@ export function createApp(deps: AppDeps): Hono {
 		if (s.config.voice_provider === 'vapi') {
 			const session = await vapiSession(deps.post ?? postJson, {
 				apiKey: voiceKey(s), model: s.config.ai.voice_model, voice: s.config.ai.voice_name,
+				allowedModels: s.config.ai.voice_models,
 				maxSeconds: max_seconds, greeting: s.config.text.greeting,
 				instructions: await siteBrain({ ...s.config, leads: { ...s.config.leads, enabled: false } }, s.knowledge, '', deps.post)
 					.system({ channel: 'voice' }),

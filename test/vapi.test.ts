@@ -4,8 +4,10 @@ import {randomBytes} from 'node:crypto';
 import {SITE, testApp} from './helpers.ts';
 import {sitesFromEnv} from '../src/sites.ts';
 import {providerOptions} from '../src/providers.ts';
-import {vapiSession} from '../src/voice/vapi.ts';
+import {vapiLifecycle, vapiSession} from '../src/voice/vapi.ts';
 import type {postJson} from '../src/http.ts';
+import {modelLifecycle} from '../src/model-lifecycle.ts';
+import {maintain} from '../src/maintain.ts';
 
 const key = 'fixture-vapi-private';
 const env = { DOORMAN_CONTROL_HOSTS:SITE.domain, DOORMAN_PUBLISH:'enabled', DOORMAN_CONTROL_KEY:'only-test-controls-'.repeat(3),
@@ -20,13 +22,13 @@ const site = {id:'acme',domain:'agent.acme.test',website:'https://www.acme.test/
 
 test('Vapi env defaults and restrictions are independent of text chat', () => {
 	const [s] = sitesFromEnv(JSON.stringify([site]), false,{});
-	assert.equal(s.ai.voice_model,'gpt-4.1-mini');
+	assert.equal(s.ai.voice_model,'gpt-5.4-mini');
 	assert.equal(s.ai.voice_name,'Clara');
 	assert.equal(providerOptions(s,{XAI_API_KEY:'test'}).voice.find(p=>p.id==='vapi')?.status,'missing');
 	const [siteKey] = sitesFromEnv(JSON.stringify([{...site,ai:{voice_key_env:'SITE_VAPI',voice_models:[]}}]),false,{});
 	const opt = providerOptions(siteKey,{SITE_VAPI:key}).voice.find(p=>p.id==='vapi');
 	assert.equal(opt?.status,'configured');
-	assert.deepEqual(opt?.models,['gpt-4.1-mini']);
+	assert.deepEqual(opt?.models,['gpt-5.4-mini']);
 	assert.throws(()=>sitesFromEnv(JSON.stringify([{...site,ai:{voice_name:'rex'}}]),false,{}),/Vapi/);
 	assert.throws(()=>sitesFromEnv(JSON.stringify([{...site,ai:{voice_model:'unknown'}}]),false,{}),/Vapi/);
 });
@@ -119,4 +121,82 @@ test('Vapi visitor call is origin scoped, uses site facts, enforces duration and
 	assert.doesNotMatch(body.assistant.model.messages[0].content,/capture_lead/);
 	assert.equal(body.assistant.model.tools,undefined);
 	assert.equal(body.assistantId,undefined);
+});
+
+test('Vapi lifecycle distinguishes the UTC boundary and honors an empty or restrictive allowlist', () => {
+	const until = Date.parse('2027-01-14T00:00:00Z');
+	for (const model of ['gpt-4.1-mini','gpt-4o-mini']) {
+		const info = (now:number, allowlist?:string[]) => vapiLifecycle(allowlist, now).find(row => row.model === model);
+		assert.equal(info(until-1)?.phase,'scheduled');
+		assert.equal(info(until-1)?.effective,model);
+		assert.equal(info(until)?.phase,'fallback');
+		assert.equal(info(until)?.effective,'gpt-5.4-mini');
+		assert.equal(info(until, ['gpt-5.4-mini'])?.effective,'gpt-5.4-mini');
+		assert.equal(info(until, ['claude-haiku-5-5'])?.phase,'blocked');
+		assert.equal(info(until, [])?.effective,null);
+	}
+});
+
+test('Vapi resolves the scheduled replacement before one request; does not retry 429s', async t => {
+	t.mock.timers.enable({apis:['Date'],now:Date.parse('2027-01-14T00:00:00Z')});
+	const args={apiKey:key, model:'gpt-4o-mini', voice:'Kai', maxSeconds:60, instructions:'fixture', greeting:'hello'};
+	let attempts=0;
+	const post:typeof postJson=async (target,headers,body)=>{
+		attempts++;
+		assert.equal(target,'https://api.vapi.ai/call');
+		assert.equal(headers.Authorization,'Bearer '+key);
+		assert.equal((body as {assistant:{model:{provider:string;model:string};voice:{voiceId:string}}}).assistant.model.model,'gpt-5.4-mini');
+		assert.equal((body as {assistant:{model:{provider:string}}}).assistant.model.provider,'openai');
+		assert.equal((body as {assistant:{voice:{voiceId:string}}}).assistant.voice.voiceId,'Kai');
+		return {...result,status:429};
+	};
+	assert.equal(await vapiSession(post,{...args,allowedModels:[]}),null);
+	assert.equal(attempts,0);
+	assert.equal(await vapiSession(post,args),null);
+	assert.equal(attempts,1);
+	assert.equal(args.model,'gpt-4o-mini');
+});
+
+test('Vapi old published pin remains visible to owners while a private draft can test the replacement', async t => {
+	t.mock.timers.enable({apis:['Date'],now:Date.parse('2027-01-13T00:00:00Z')});
+	const selected = {...SITE,voice_provider:'vapi' as const,ai:{...SITE.ai,voice_model:'gpt-4.1-mini',voice_name:'Clara'}};
+	const models:string[]=[];
+	const post:typeof postJson=async (_target,_headers,body)=>{
+		models.push((body as {assistant:{model:{model:string}}}).assistant.model.model);
+		return result;
+	};
+	const {call} = await testApp({sites:[selected],env:{...env,VAPI_API_KEY:key},post});
+	const read = async () => (await call('GET','/v1/console',undefined,auth)).json as {
+		settings: {voice_model:string}; voiceModelLifecycle: ReturnType<typeof vapiLifecycle>;
+	};
+	assert.equal((await read()).settings.voice_model,'gpt-4.1-mini');
+	assert.equal((await call('POST','/v1/console/voice',{action:'session',mode:'draft',revision:0,changes:{voice_model:'gpt-5.4-mini'}},auth)).json.outcome,'session');
+	assert.equal((await call('POST','/v1/voice/session',{},origin)).status,200);
+	assert.deepEqual(models,['gpt-5.4-mini','gpt-4.1-mini']);
+	t.mock.timers.setTime(Date.parse('2027-01-14T00:00:00Z'));
+	assert.equal((await call('POST','/v1/voice/session',{},origin)).status,200);
+	const owner = await read();
+	assert.equal(owner.settings.voice_model,'gpt-4.1-mini');
+	assert.equal(owner.voiceModelLifecycle[0].effective,'gpt-5.4-mini');
+	assert.deepEqual(models,['gpt-5.4-mini','gpt-4.1-mini','gpt-5.4-mini']);
+});
+
+test('a retirement replacement cannot cross provider or endpoint capability', () => {
+	const row={model:'old',date:'2027-01-14',replacement:'new',source:'https://example.test/model-retirement'};
+	const cutoff=Date.parse(row.date);
+	const compatibility=(model:string)=>model==='old'?'vapi:/call:reasoning:openai':'openai:/realtime:voice:openai';
+	assert.equal(modelLifecycle(row,compatibility,undefined,cutoff).phase,'blocked');
+	assert.equal(modelLifecycle({...row,date:'invalid'},()=> 'same',undefined,cutoff).effective,'old');
+});
+
+test('self-hosted maintenance warns once per phase without calling a model', async t => {
+	t.mock.timers.enable({apis:['Date'],now:Date.parse('2027-01-13T00:00:00Z')});
+	const selected={...SITE,voice_provider:'vapi' as const,voice:true,ai:{...SITE.ai,voice_model:'gpt-4.1-mini',voice_name:'Clara'}};
+	const {db}=await testApp({sites:[selected]});
+	const run=async ()=>(await maintain(db,[selected],new Set(),async()=>null))[selected.id] as {voice_model_warning?: ReturnType<typeof vapiLifecycle>[number]};
+	assert.equal((await run()).voice_model_warning?.phase,'scheduled');
+	assert.equal((await run()).voice_model_warning,undefined);
+	t.mock.timers.setTime(Date.parse('2027-01-14T00:00:00Z'));
+	assert.equal((await run()).voice_model_warning?.effective,'gpt-5.4-mini');
+	assert.equal((await run()).voice_model_warning,undefined);
 });
