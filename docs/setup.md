@@ -112,7 +112,7 @@ Optional Deepgram fields, and the environment variable used when the site omits 
 | `deepgram.voice` | `DEEPGRAM_VOICE` | `aura-2-thalia-en` |
 | `deepgram.listen_model` | `DEEPGRAM_LISTEN_MODEL` | `nova-3` |
 | `deepgram.think_provider` | `DEEPGRAM_THINK_PROVIDER` | `open_ai` (Deepgram-managed; no second key) |
-| `deepgram.think_model` | `DEEPGRAM_THINK_MODEL` | `gpt-4o-mini` |
+| `deepgram.think_model` | `DEEPGRAM_THINK_MODEL` | `gpt-6-luna` |
 | `deepgram.endpoint` | `DEEPGRAM_ENDPOINT` | `wss://agent.deepgram.com/v1/agent/converse` |
 
 A site field wins. The same list is in [Voice providers](../README.md#voice-providers). A regional socket looks like `wss://api.eu.deepgram.com/v1/agent/converse` (`us`, `eu`, `au`, and `in`). The token for those hosts is minted on that host. Any other socket still mints the token on `api.deepgram.com`.

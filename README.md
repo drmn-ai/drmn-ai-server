@@ -133,8 +133,10 @@ Defaults, in `src/sites.ts` and overridable per site or with the environment var
 | Voice | `aura-2-thalia-en` (Aura, speak version `v1`) | `deepgram.voice` | `DEEPGRAM_VOICE` |
 | Speech-to-text | `nova-3` | `deepgram.listen_model` | `DEEPGRAM_LISTEN_MODEL` |
 | Think provider | `open_ai` (a Deepgram-managed model, so no second key) | `deepgram.think_provider` | `DEEPGRAM_THINK_PROVIDER` |
-| Think model | `gpt-4o-mini` | `deepgram.think_model` | `DEEPGRAM_THINK_MODEL` |
+| Think model | `gpt-6-luna` | `deepgram.think_model` | `DEEPGRAM_THINK_MODEL` |
 | WebSocket | `wss://agent.deepgram.com/v1/agent/converse` | `deepgram.endpoint` | `DEEPGRAM_ENDPOINT` |
+
+OpenAI shuts down `gpt-4o-mini`, `gpt-4.1-mini`, `gpt-4o` and `gpt-4.1` on January 14, 2027. From that UTC date, a site still set to one of them with `think_provider` `open_ai` sends `gpt-6-luna`, OpenAI's named replacement, which Deepgram also manages. The saved setting stays as it is; set `deepgram.think_model` to choose another model. Test a call with the new model before then.
 
 A site field wins over the environment variable. Think providers are the managed ones: `deepgram`, `open_ai`, `anthropic`, `google`, `groq`, `nvidia`. `aws_bedrock` is rejected because it would put cloud credentials in the browser.
 
@@ -250,7 +252,7 @@ Production environment variables (set in the dashboard under Settings, Environme
 | `DEEPGRAM_VOICE` | Optional Aura model when the site omits `deepgram.voice`. Default `aura-2-thalia-en`. |
 | `DEEPGRAM_LISTEN_MODEL` | Optional speech-to-text model when the site omits `deepgram.listen_model`. Default `nova-3`. |
 | `DEEPGRAM_THINK_PROVIDER` | Optional managed think provider when the site omits `deepgram.think_provider`. Default `open_ai`. |
-| `DEEPGRAM_THINK_MODEL` | Optional think model when the site omits `deepgram.think_model`. Default `gpt-4o-mini`. |
+| `DEEPGRAM_THINK_MODEL` | Optional think model when the site omits `deepgram.think_model`. Default `gpt-6-luna`. |
 | `DEEPGRAM_ENDPOINT` | Optional Voice Agent WebSocket when the site omits `deepgram.endpoint`. Default `wss://agent.deepgram.com/v1/agent/converse`. |
 | `VISITOR_SALT` | Long random secret. `openssl rand -hex 32`. |
 | `DOORMAN_ALIASES` | JSON of extra hosts to site id. Include the `*.vercel.app` host, for example `{"doorman-server.vercel.app":"example"}`. Use the real project host. |

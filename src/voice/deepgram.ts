@@ -39,9 +39,26 @@ export const DEEPGRAM_DEFAULTS = {
 	voice: 'aura-2-thalia-en',
 	listen_model: 'nova-3',
 	think_provider: 'open_ai',
-	think_model: 'gpt-4o-mini',
+	think_model: 'gpt-6-luna',
 	endpoint: DEEPGRAM_AGENT_URL,
 } as const;
+
+/**
+ * OpenAI shuts these models down on January 14, 2027 and names gpt-6-luna as the replacement
+ * (https://developers.openai.com/api/docs/deprecations). Deepgram lists gpt-6-luna as a managed
+ * open_ai think model. From the start of that UTC date a saved choice of one of them is sent as
+ * the replacement, on the same Deepgram-managed provider. The saved setting is not changed,
+ * and nothing switches on an error, a timeout or a rate limit.
+ */
+export const DEEPGRAM_THINK_RETIREMENTS: ReadonlyMap<string, { date: string; replacement: string }> = new Map(
+	['gpt-4o-mini', 'gpt-4.1-mini', 'gpt-4o', 'gpt-4.1'].map((model) => [model, { date: '2027-01-14', replacement: 'gpt-6-luna' }]),
+);
+
+/** The think model a call uses: the saved one, or its same-provider replacement once it has shut down. */
+export function deepgramThinkModel(provider: string, model: string, now = Date.now()): string {
+	const retired = provider === 'open_ai' ? DEEPGRAM_THINK_RETIREMENTS.get(model) : undefined;
+	return retired && Number.isFinite(now) && now >= Date.parse(retired.date) ? retired.replacement : model;
+}
 
 /** Managed think providers. aws_bedrock is left out: it would put cloud credentials in the browser. */
 export const DEEPGRAM_THINK_PROVIDERS = ['deepgram', 'open_ai', 'anthropic', 'google', 'groq', 'nvidia'] as const;
@@ -251,7 +268,7 @@ const SEARCH_SITE_FUNCTION: VoiceFunction = {
 };
 
 /** The Settings message the browser sends after Welcome. It holds no key and no Authorization header. */
-export function deepgramSettings(config: DeepgramConfig, prompt: string, greeting: string, extra: VoiceFunction[] = []): DeepgramSettings {
+export function deepgramSettings(config: DeepgramConfig, prompt: string, greeting: string, extra: VoiceFunction[] = [], now = Date.now()): DeepgramSettings {
 	const listenFlux = config.listen_model.startsWith('flux-');
 	const speakFlux = config.voice.startsWith('flux-');
 	const agent: DeepgramSettings['agent'] = {
@@ -261,7 +278,7 @@ export function deepgramSettings(config: DeepgramConfig, prompt: string, greetin
 				: { type: 'deepgram', model: config.listen_model },
 		},
 		think: {
-			provider: { type: config.think_provider, model: config.think_model },
+			provider: { type: config.think_provider, model: deepgramThinkModel(config.think_provider, config.think_model, now) },
 			prompt: [...prompt].slice(0, DEEPGRAM_PROMPT_LIMIT).join(''),
 			functions: [SEARCH_SITE_FUNCTION, ...extra],
 		},
