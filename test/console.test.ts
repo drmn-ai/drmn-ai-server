@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { leadSignature } from '../src/leads.ts';
 import { testApp, SITE } from './helpers.ts';
 
 const other = { ...SITE, id: 'second', domain: 'second.example.test', name: 'Second' };
@@ -259,9 +260,9 @@ test('every managed site expires its leads before any site is crawled', async ()
 
 test('checking Shopify requires a managed opt-in site and never returns service credentials or records', async () => {
 	const shop = { ...other, orders: { provider: 'shopify', url: 'https://shop.example.test/api/orders', secret_env: 'SHOP_SECRET' } };
-	const seen: unknown[] = [];
+	const seen: { url: string; payload: unknown; timestamp: string; signature: string }[] = [];
 	const post = async (url: string, signed: Record<string, string>, payload: unknown) => {
-		seen.push({ url, payload, signed: !!signed['X-Doorman-Signature'] });
+		seen.push({ url, payload, timestamp: signed['X-Doorman-Timestamp'], signature: signed['X-Doorman-Signature'] });
 		return { status: 200, headers: new Headers(), body: JSON.stringify({ provider: 'shopify', orders: true, history: false, extra: 'private' }) };
 	};
 	const { call } = await testApp({ sites: [SITE, shop], env: { ...env, DOORMAN_PUBLISH: '', SHOP_SECRET: 'fixture' }, post });
@@ -272,13 +273,19 @@ test('checking Shopify requires a managed opt-in site and never returns service 
 	assert.equal((await call('POST', endpoint, {}, headers)).status, 404);
 	assert.equal((await call('POST', path, {})).status, 404);
 	assert.equal((await call('POST', path, { url: 'https://other.example' }, headers)).status, 400);
-	assert.equal((await call('POST', path, [], headers)).status, 400);
+	for (const invalid of ['[]', 'null', 'true', '0', '""', '{']) {
+		assert.equal((await call('POST', path, invalid, headers)).status, 400, invalid);
+	}
 	assert.equal(seen.length, 0);
 	const result = await call('POST', path, {}, headers);
 	assert.equal(result.status, 200);
 	assert.deepEqual(result.json, { domain: shop.domain, orders: true, history: false });
 	assert.equal((await call('POST', path, '{\n}', headers)).status, 200);
 	assert.equal(seen.length, 2);
-	seen.pop();
-	assert.deepEqual(seen, [{ url: shop.orders.url, payload: { site_id: shop.id, check: 'shopify.access.v1' }, signed: true }]);
+	for (const { url, payload, timestamp, signature } of seen) {
+		assert.equal(url, shop.orders.url);
+		assert.deepEqual(payload, { site_id: shop.id, check: 'shopify.access.v1' });
+		assert.match(timestamp, /^\d{10}$/);
+		assert.equal(signature, leadSignature('fixture', timestamp, JSON.stringify(payload)));
+	}
 });
