@@ -195,7 +195,7 @@ test('Settings matches the widget audio rate and carries the prompt, greeting, a
 	assert.equal(settings.agent.listen.provider.model, 'nova-3');
 	assert.equal(settings.agent.listen.provider.version, undefined);
 	assert.equal(settings.agent.think.provider.type, 'open_ai');
-	assert.equal(settings.agent.think.provider.model, 'gpt-4o-mini');
+	assert.equal(settings.agent.think.provider.model, 'gpt-6-luna');
 	assert.equal([...settings.agent.think.prompt].length, DEEPGRAM_PROMPT_LIMIT);
 	assert.equal(settings.agent.think.functions[0].name, 'search_site');
 	assert.deepEqual(settings.agent.think.functions[0].parameters.required, ['query']);
@@ -477,4 +477,20 @@ test('the widget speaks xAI and Deepgram (and OpenAI and Gemini) and still stops
 	const long = textToRestore(['aaaa', 'bbbb', 'cccc'], 9);
 	assert.equal(long.omitted, 1);
 	assert.equal(long.text, 'bbbb\ncccc');
+});
+
+test('a retired OpenAI think model is sent as its same-provider replacement from the UTC cutoff', async () => {
+	const { deepgramThinkModel } = await import('../src/voice/deepgram.ts');
+	const cutoff = Date.parse('2027-01-14T00:00:00Z');
+	for (const model of ['gpt-4o-mini', 'gpt-4.1-mini', 'gpt-4o', 'gpt-4.1']) {
+		const config: DeepgramConfig = { ...DEEPGRAM_DEFAULTS, think_model: model };
+		assert.equal(deepgramSettings(config, 'Hi', '', [], cutoff - 1).agent.think.provider.model, model);
+		const after = deepgramSettings(config, 'Hi', '', [], cutoff).agent.think.provider;
+		assert.deepEqual(after, { type: 'open_ai', model: 'gpt-6-luna' });
+		assert.equal(config.think_model, model);
+	}
+	// Only Deepgram-managed OpenAI moves; another provider or model keeps its id.
+	assert.equal(deepgramThinkModel('anthropic', 'gpt-4o-mini', cutoff), 'gpt-4o-mini');
+	assert.equal(deepgramThinkModel('open_ai', 'gpt-5.4-mini', cutoff), 'gpt-5.4-mini');
+	assert.equal(deepgramThinkModel('open_ai', 'gpt-4o-mini', Number.NaN), 'gpt-4o-mini');
 });

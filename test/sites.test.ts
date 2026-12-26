@@ -28,7 +28,7 @@ test('a site needs only id, domain, website and name; the rest takes the default
 	assert.equal(site.deepgram.voice, 'aura-2-thalia-en');
 	assert.equal(site.deepgram.listen_model, 'nova-3');
 	assert.equal(site.deepgram.think_provider, 'open_ai');
-	assert.equal(site.deepgram.think_model, 'gpt-4o-mini');
+	assert.equal(site.deepgram.think_model, 'gpt-6-luna');
 	assert.equal(site.deepgram.endpoint, 'wss://agent.deepgram.com/v1/agent/converse');
 	assert.equal(site.ai.model, 'grok-4.7');
 	assert.equal(site.ai.api_key_env, 'XAI_API_KEY');
