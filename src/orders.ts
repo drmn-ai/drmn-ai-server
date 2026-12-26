@@ -262,7 +262,7 @@ export async function lookupGuestOrder(deps: OrderDeps, req: OrderRequest): Prom
 
 /** Private setup check. Never send an order number, email or arbitrary browser input. */
 export async function checkShopify(
-	orders: OrderConfig, siteId: string, env: OrderDeps['env'], post?: OrderDeps['post'],
+	orders: OrderConfig, siteId: string, env: OrderDeps['env'], post?: OrderDeps['post'], permitPrivate = false,
 ): Promise<{ orders: boolean; history: boolean } | null> {
 	const secret = (env[orders.secret_env] ?? '').trim();
 	if (orders.provider !== 'shopify' || !orders.url || !secret || /[\r\n\0]/.test(secret) || secret.length > 256) return null;
@@ -270,7 +270,7 @@ export async function checkShopify(
 	const timestamp = String(Math.floor(Date.now() / 1000));
 	const headers = { 'X-Doorman-Timestamp': timestamp, 'X-Doorman-Signature': leadSignature(secret, timestamp, JSON.stringify(payload)) };
 	try {
-		const result = post ? await post(orders.url, headers, payload, 20000) : await safePost(orders.url, headers, payload, 20000, false);
+		const result = post ? await post(orders.url, headers, payload, 20000) : await safePost(orders.url, headers, payload, 20000, permitPrivate);
 		if (result?.status !== 200) return null;
 		const value = JSON.parse(result.body);
 		if (value?.provider !== 'shopify' || typeof value.orders !== 'boolean' || typeof value.history !== 'boolean' ||

@@ -207,11 +207,17 @@ export function createConsole(db: Db, sites: SiteConfig[], env: Env, counter: Ca
 		if (new URL(request.url).pathname === '/v1/console/shopify') {
 			if (request.method !== 'POST' || site.orders.provider !== 'shopify' || !site.orders.url)
 				return reply(404, { error: 'Not found' });
-			if (!request.headers.get('content-type')?.startsWith('application/json') || (await request.text()).trim() !== '{}')
+			let input: unknown = null;
+			try {
+				if (request.headers.get('content-type')?.startsWith('application/json')) input = JSON.parse(await request.text());
+			} catch {
+				input = null;
+			}
+			if (!input || typeof input !== 'object' || Array.isArray(input) || Object.keys(input).length !== 0)
 				return reply(400, { error: 'Unexpected input' });
 			if (!await new Limits(counter, site.id).allow('shopify_access', 5, 60))
 				return reply(429, { error: 'Check limit' });
-			const state = await checkShopify(site.orders, site.id, env, post);
+			const state = await checkShopify(site.orders, site.id, env, post, env.DOORMAN_ALLOW_PRIVATE === '1');
 			return state ? reply(200, { domain: site.domain, ...state }) : reply(502, { error: 'Could not check Shopify' });
 		}
 		const current = await read(site, true);

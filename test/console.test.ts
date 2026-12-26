@@ -272,9 +272,13 @@ test('checking Shopify requires a managed opt-in site and never returns service 
 	assert.equal((await call('POST', endpoint, {}, headers)).status, 404);
 	assert.equal((await call('POST', path, {})).status, 404);
 	assert.equal((await call('POST', path, { url: 'https://other.example' }, headers)).status, 400);
+	assert.equal((await call('POST', path, [], headers)).status, 400);
 	assert.equal(seen.length, 0);
 	const result = await call('POST', path, {}, headers);
 	assert.equal(result.status, 200);
 	assert.deepEqual(result.json, { domain: shop.domain, orders: true, history: false });
+	assert.equal((await call('POST', path, '{\n}', headers)).status, 200);
+	assert.equal(seen.length, 2);
+	seen.pop();
 	assert.deepEqual(seen, [{ url: shop.orders.url, payload: { site_id: shop.id, check: 'shopify.access.v1' }, signed: true }]);
 });
