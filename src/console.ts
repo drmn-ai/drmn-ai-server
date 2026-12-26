@@ -10,6 +10,7 @@ import { inboxCounts, records } from './records.ts';
 import { checkShopify } from './orders.ts';
 import { Limits } from './limits.ts';
 import { wordpress } from './wordpress.ts';
+import { vapiLifecycle } from './voice/vapi.ts';
 import { timingSafeEqual } from 'node:crypto';
 import { now, type Db, type Cache } from './store.ts';
 import { WIDGET_POSITIONS, type SiteConfig } from './sites.ts';
@@ -234,6 +235,7 @@ export function createConsole(db: Db, sites: SiteConfig[], env: Env, counter: Ca
 				providers: availableKeys(options, current.provider_keys, env),
 				settings: { ...defaults(effective, env), chat_key:changes.chat_key || '', voice_key:changes.voice_key || '' },
 				models: { model: chat!.models, voice_model: voice!.models },
+				voiceModelLifecycle: vapiLifecycle(site.ai.voice_models),
 			};
 		};
 		if (!preview && request.method === 'GET') {

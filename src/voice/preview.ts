@@ -49,6 +49,7 @@ export async function voicePreview(site:SiteConfig, input:Record<string,unknown>
 	if (provider === 'vapi') {
 		const session = await vapiSession(post, {
 			apiKey:key, model, voice, greeting:site.text.greeting, maxSeconds,
+			allowedModels:site.ai.voice_models,
 			instructions:(await brain.system({channel:'voice'})) + '\nThis is a private test.',
 		});
 		return session ? reply({outcome:'session',session}) : reply({outcome:'unavailable'});
