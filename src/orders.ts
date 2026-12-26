@@ -12,6 +12,8 @@ import { safePost, type HttpResponse } from './http.ts';
 import type { Limits } from './limits.ts';
 
 export interface OrderConfig {
+	/** Explicit opt-in for the signed Shopify permission check on managed sites. */
+	provider?: 'shopify';
 	/** The order service. Empty turns order lookup off. */
 	url: string;
 	/** Environment variable that holds the shared HMAC secret. Required when `url` is set. */
@@ -55,7 +57,7 @@ export function readOrderConfig(input: unknown, allowPrivate: boolean, fail: Fai
 	if (!ENV_NAME.test(secretEnv)) {
 		fail('orders.secret_env', 'must be an environment variable name such as ACME_ORDERS_SECRET');
 	}
-	return { url, secret_env: secretEnv };
+	return group.provider === 'shopify' ? { url, secret_env: secretEnv, provider: 'shopify' } : { url, secret_env: secretEnv };
 }
 
 export const LOOKUP_ORDER_TOOL = {
@@ -256,4 +258,25 @@ export async function lookupGuestOrder(deps: OrderDeps, req: OrderRequest): Prom
 		message: 'Order found. Tell the visitor only what is in `order`. Do not add an address, phone number, or email.',
 		order: summary,
 	});
+}
+
+/** Private setup check. Never send an order number, email or arbitrary browser input. */
+export async function checkShopify(
+	orders: OrderConfig, siteId: string, env: OrderDeps['env'], post?: OrderDeps['post'], permitPrivate = false,
+): Promise<{ orders: boolean; history: boolean } | null> {
+	const secret = (env[orders.secret_env] ?? '').trim();
+	if (orders.provider !== 'shopify' || !orders.url || !secret || /[\r\n\0]/.test(secret) || secret.length > 256) return null;
+	const payload = { site_id: siteId, check: 'shopify.access.v1' };
+	const timestamp = String(Math.floor(Date.now() / 1000));
+	const headers = { 'X-Doorman-Timestamp': timestamp, 'X-Doorman-Signature': leadSignature(secret, timestamp, JSON.stringify(payload)) };
+	try {
+		const result = post ? await post(orders.url, headers, payload, 20000) : await safePost(orders.url, headers, payload, 20000, permitPrivate);
+		if (result?.status !== 200) return null;
+		const value = JSON.parse(result.body);
+		if (value?.provider !== 'shopify' || typeof value.orders !== 'boolean' || typeof value.history !== 'boolean' ||
+			(value.history && !value.orders)) return null;
+		return { orders: value.orders, history: value.history };
+	} catch {
+		return null;
+	}
 }

@@ -257,6 +257,7 @@ export function createApp(deps: AppDeps): Hono {
 			const indexed = await deps.db.all('SELECT count(*)::int AS total FROM pages WHERE site = ?', [config.id]);
 			return response(200, { pages: result.pages, failed: result.failed.length, indexed: Number(indexed[0]?.total ?? 0) });
 		}));
+	app.post('/v1/console/shopify', (c) => controls.handle(c.req.raw, c.req.header('host')?.toLowerCase() ?? ''));
 	app.post('/v1/console/keys', (c) => controls.handle(c.req.raw, c.req.header('host')?.toLowerCase() ?? ''));
 	app.post('/v1/console/records', (c) => controls.handle(c.req.raw, c.req.header('host')?.toLowerCase() ?? ''));
 	app.post('/v1/console/wordpress', (c) => controls.handle(c.req.raw, c.req.header('host')?.toLowerCase() ?? ''));
