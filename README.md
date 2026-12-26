@@ -506,3 +506,9 @@ POST `/v1/console/refresh` with the target site and the standard published previ
 ### Optional WordPress profile library
 
 The account service at app.drmn.ai uses authenticated POSTs to `/v1/console/wordpress` on the management host. Only the account service authenticates the GitHub user. It can approve a connection, count links and revoke all links for that ID. A plugin proves possession of a random credential to check, obtain four synthetic visitor profiles or disconnect. The database stores a digest, numeric GitHub ID, creation time and confirmation flag. Pending approvals expire after ten minutes and maintenance removes expired rows. Revoking the last link removes that account's data from the active links table. The library never needs a WordPress URL, site settings, messages, report or model key. Provider calls run on the WordPress installation.
+
+### Optional Shopify access check
+
+Managed sites can opt into the Admin permission check by setting `orders.provider` to `shopify` alongside their existing order service URL and secret reference. Install the matching Shopify service first and bind its `DOORMAN_SITE_ID` to this site's ID. Other order services and widget-only sites are unaffected.
+
+Only an authenticated console POST to `/v1/console/shopify?site=<managed host>` with an empty JSON object starts a check. It requires no publish permission. A signed site ID and check type go to the configured order service. The result reports order and historical permissions only. An unavailable check says nothing about customer data approval or the storefront embed. Checks are limited to five per site per minute.

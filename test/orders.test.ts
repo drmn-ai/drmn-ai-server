@@ -8,7 +8,7 @@ import { ChatBrain } from '../src/core/brain.ts';
 import type { Knowledge } from '../src/core/knowledge.ts';
 import type { HttpResponse } from '../src/http.ts';
 import { leadSignature } from '../src/leads.ts';
-import { ORDER_NOT_FOUND, emailWasTyped, lookupGuestOrder, numberWasGiven, orderNumber, type OrderDeps } from '../src/orders.ts';
+import { checkShopify, ORDER_NOT_FOUND, emailWasTyped, lookupGuestOrder, numberWasGiven, orderNumber, type OrderDeps } from '../src/orders.ts';
 import { sitesFromEnv, type SiteConfig } from '../src/sites.ts';
 import { SITE, testApp } from './helpers.ts';
 
@@ -222,4 +222,14 @@ test('the typed-word checks take linear time on long runs of punctuation', () =>
 	assert.ok(performance.now() - start < 100);
 	assert.equal(emailWasTyped('ada@example.com', '<ada@example.com>).'), true);
 	assert.equal(emailWasTyped('ada@example.com', 'mailto:ada@example.com,'), true);
+});
+
+test('Shopify opt-in survives parsing, and ambiguous replies never count as verification', async () => {
+	const [site] = sitesFromEnv(JSON.stringify([{ ...base, leads: { enabled: false }, orders: { url: SERVICE, secret_env: 'ACME_ORDERS_SECRET', provider: 'shopify' } }]), false, {});
+	assert.equal(site.orders.provider, 'shopify');
+	const env = { ACME_ORDERS_SECRET: SECRET };
+	for (const body of ['{}', 'invalid', '{"provider":"shopify","orders":false,"history":true}', '{"provider":"another","orders":true,"history":true}']) {
+		const reply = async () => ({ status: 200, body, headers: new Headers() });
+		assert.equal(await checkShopify(site.orders, site.id, env, reply), null);
+	}
 });

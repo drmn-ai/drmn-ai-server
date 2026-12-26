@@ -7,6 +7,8 @@ import { applyProviders, providerFields, providerKeys, selection } from './provi
 import { availableKeys, credentials, keyRequest, type Credentials, type SavedSettings } from './provider-keys.ts';
 import type { postJson } from './http.ts';
 import { inboxCounts, records } from './records.ts';
+import { checkShopify } from './orders.ts';
+import { Limits } from './limits.ts';
 import { wordpress } from './wordpress.ts';
 import { timingSafeEqual } from 'node:crypto';
 import { now, type Db, type Cache } from './store.ts';
@@ -202,6 +204,16 @@ export function createConsole(db: Db, sites: SiteConfig[], env: Env, counter: Ca
 		if (new URL(request.url).pathname === '/v1/console/records')
 			return env.DOORMAN_PUBLISH === 'enabled' ? records(request, db, site) : reply(403, { error: 'Read only' });
 		if (new URL(request.url).pathname === '/v1/console/wordpress') return wordpress(request, db);
+		if (new URL(request.url).pathname === '/v1/console/shopify') {
+			if (request.method !== 'POST' || site.orders.provider !== 'shopify' || !site.orders.url)
+				return reply(404, { error: 'Not found' });
+			if (!request.headers.get('content-type')?.startsWith('application/json') || (await request.text()).trim() !== '{}')
+				return reply(400, { error: 'Unexpected input' });
+			if (!await new Limits(counter, site.id).allow('shopify_access', 5, 60))
+				return reply(429, { error: 'Check limit' });
+			const state = await checkShopify(site.orders, site.id, env, post);
+			return state ? reply(200, { domain: site.domain, ...state }) : reply(502, { error: 'Could not check Shopify' });
+		}
 		const current = await read(site, true);
 		if (new URL(request.url).pathname === '/v1/console/keys') {
 			const response = await keyRequest(request, site, current, current.exists, {db, env, cache: counter, post, probeFetch});
@@ -226,6 +238,7 @@ export function createConsole(db: Db, sites: SiteConfig[], env: Env, counter: Ca
 				website: site.website,
 				...modelInfo(effective, current.changes),
 				orderLookup: Boolean(site.orders.url),
+				shopifyCheck: site.orders.provider === 'shopify' && Boolean(site.orders.url),
 				revision: current.revision,
 				updated: current.updated,
 				defaults: base,

@@ -256,3 +256,25 @@ test('every managed site expires its leads before any site is crawled', async ()
 	assert.ok(left.length > 0);
 	assert.ok(left.every((n) => n === 0));
 });
+
+test('checking Shopify requires a managed opt-in site and never returns service credentials or records', async () => {
+	const shop = { ...other, orders: { provider: 'shopify', url: 'https://shop.example.test/api/orders', secret_env: 'SHOP_SECRET' } };
+	const seen: unknown[] = [];
+	const post = async (url: string, signed: Record<string, string>, payload: unknown) => {
+		seen.push({ url, payload, signed: !!signed['X-Doorman-Signature'] });
+		return { status: 200, headers: new Headers(), body: JSON.stringify({ provider: 'shopify', orders: true, history: false, extra: 'private' }) };
+	};
+	const { call } = await testApp({ sites: [SITE, shop], env: { ...env, DOORMAN_PUBLISH: '', SHOP_SECRET: 'fixture' }, post });
+	const headers = { Authorization: 'Bearer ' + key };
+	const endpoint = '/v1/console/shopify';
+	const path = endpoint + '?site=' + shop.domain;
+	assert.equal((await call('GET', '/v1/console?site=' + shop.domain, undefined, headers)).json.shopifyCheck, true);
+	assert.equal((await call('POST', endpoint, {}, headers)).status, 404);
+	assert.equal((await call('POST', path, {})).status, 404);
+	assert.equal((await call('POST', path, { url: 'https://other.example' }, headers)).status, 400);
+	assert.equal(seen.length, 0);
+	const result = await call('POST', path, {}, headers);
+	assert.equal(result.status, 200);
+	assert.deepEqual(result.json, { domain: shop.domain, orders: true, history: false });
+	assert.deepEqual(seen, [{ url: shop.orders.url, payload: { site_id: shop.id, check: 'shopify.access.v1' }, signed: true }]);
+});
