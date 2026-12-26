@@ -22,19 +22,6 @@ export async function maintain(db: Db, sites: SiteConfig[], managed: ReadonlySet
 	// site's retention, or leave it undone if the run is stopped at its time limit.
 	for (const site of sites) {
 		const result: Record<string, unknown> = (report[site.id] = {});
-		// A self-hosted deployment may not have a console. Surface one message per
-		// model/phase per 30 days in its ordinary private maintenance report.
-		if (!managed.has(site.id) && site.voice && site.voice_provider === 'vapi') {
-			const warning = vapiLifecycle(site.ai.voice_models).find(row => row.model === site.ai.voice_model);
-			if (warning) {
-				try {
-					const key = ['model-lifecycle', site.id, warning.model, warning.date, warning.phase, warning.replacementAllowed].join(':');
-					if (await cache.incr(key, 30 * 86400) === 1) result.voice_model_warning = warning;
-				} catch {
-					// A warning must not stop ordinary maintenance.
-				}
-			}
-		}
 		if (managed.has(site.id)) {
 			try {
 				// Only explicitly published intervals can expire a resolved request.
@@ -64,5 +51,22 @@ export async function maintain(db: Db, sites: SiteConfig[], managed: ReadonlySet
 	await db.run("DELETE FROM doorman_wp_links WHERE confirmed=false AND created < extract(epoch from now()) - 600");
 	await conversations.tidy(86400, 90 * 86400);
 	await cache.sweep();
+	// Do not suppress a warning on the next run if housekeeping failed before the
+	// maintenance report could be returned.
+	for (const site of sites) {
+		// A self-hosted deployment may not have a console. Surface one message per
+		// model/phase per 30 days in its ordinary private maintenance report.
+		if (!managed.has(site.id) && site.voice && site.voice_provider === 'vapi') {
+			const warning = vapiLifecycle(site.ai.voice_models).find(row => row.model === site.ai.voice_model);
+			if (warning) {
+				try {
+					const key = ['model-lifecycle', site.id, warning.model, warning.date, warning.phase, warning.replacementAllowed].join(':');
+					if (await cache.incr(key, 30 * 86400) === 1) report[site.id].voice_model_warning = warning;
+				} catch {
+					// A warning must not stop ordinary maintenance.
+				}
+			}
+		}
+	}
 	return report;
 }

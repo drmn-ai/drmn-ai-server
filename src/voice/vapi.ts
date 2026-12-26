@@ -9,7 +9,10 @@ export const VAPI_MODELS = new Map([
 	['gemini-3.5-flash', 'google'], ['grok-4.3', 'xai'],
 ]);
 export const VAPI_VOICES = 'Clara Elliot Emma Godfrey Kai Layla Naina Neil Nico Sagar Savannah Sid'.split(' ');
-export const VAPI_DEFAULTS = { model: 'gpt-5.4-mini', voice: 'Clara' };
+// Omitted model settings existed before the retirement policy. Preserve their old meaning
+// until the same dated, allowlisted resolver used for explicit pins can act. New setup
+// examples and the provider picker explicitly recommend gpt-5.4-mini.
+export const VAPI_DEFAULTS = { model: 'gpt-4.1-mini', voice: 'Clara' };
 // This policy is specific to reasoning models used inside Vapi calls.
 const source = 'https://docs.vapi.ai/migrating-from-gpt-4-1#gpt-41-deprecation';
 const retirements: readonly ModelRetirement[] = [

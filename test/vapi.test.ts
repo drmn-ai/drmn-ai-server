@@ -22,13 +22,15 @@ const site = {id:'acme',domain:'agent.acme.test',website:'https://www.acme.test/
 
 test('Vapi env defaults and restrictions are independent of text chat', () => {
 	const [s] = sitesFromEnv(JSON.stringify([site]), false,{});
-	assert.equal(s.ai.voice_model,'gpt-5.4-mini');
+	assert.equal(s.ai.voice_model,'gpt-4.1-mini');
 	assert.equal(s.ai.voice_name,'Clara');
 	assert.equal(providerOptions(s,{XAI_API_KEY:'test'}).voice.find(p=>p.id==='vapi')?.status,'missing');
 	const [siteKey] = sitesFromEnv(JSON.stringify([{...site,ai:{voice_key_env:'SITE_VAPI',voice_models:[]}}]),false,{});
 	const opt = providerOptions(siteKey,{SITE_VAPI:key}).voice.find(p=>p.id==='vapi');
 	assert.equal(opt?.status,'configured');
-	assert.deepEqual(opt?.models,['gpt-5.4-mini']);
+	assert.deepEqual(opt?.models,['gpt-4.1-mini']);
+	const [newSite] = sitesFromEnv(JSON.stringify([{...site,ai:{voice_model:'gpt-5.4-mini'}}]),false,{});
+	assert.equal(newSite.ai.voice_model,'gpt-5.4-mini');
 	assert.throws(()=>sitesFromEnv(JSON.stringify([{...site,ai:{voice_name:'rex'}}]),false,{}),/Vapi/);
 	assert.throws(()=>sitesFromEnv(JSON.stringify([{...site,ai:{voice_model:'unknown'}}]),false,{}),/Vapi/);
 });
@@ -137,6 +139,38 @@ test('Vapi lifecycle distinguishes the UTC boundary and honors an empty or restr
 	}
 });
 
+test('omitted JSON and environment-only Vapi models use the same dated allowlist policy as explicit pins', async t => {
+	const cutoff=Date.parse('2027-01-14T00:00:00Z');
+	t.mock.timers.enable({apis:['Date'],now:cutoff-1});
+	const payloads:string[]=[];
+	const post:typeof postJson=async (_target,_headers,body)=>{
+		payloads.push((body as {assistant:{model:{model:string}}}).assistant.model.model);
+		return result;
+	};
+	const selected = [
+		...sitesFromEnv(undefined,false,{DOORMAN_VOICE_PROVIDER:'vapi'}),
+		...[undefined, ['gpt-4.1-mini'], ['gpt-5.4-mini'], []].flatMap(voice_models =>
+			sitesFromEnv(JSON.stringify([{...site,ai:{voice_models}}]),false,{})),
+		...sitesFromEnv(JSON.stringify([{...site,ai:{voice_model:'gpt-4.1-mini',voice_models:['gpt-4.1-mini']}}]),false,{}),
+	];
+	const run = (s:typeof selected[number]) => vapiSession(post,{apiKey:key,model:s.ai.voice_model,voice:s.ai.voice_name,
+		instructions:'fixture',greeting:'hello',maxSeconds:60,allowedModels:s.ai.voice_models});
+	for (const s of selected) {
+		assert.equal(s.ai.voice_model,'gpt-4.1-mini');
+		assert.ok(await run(s));
+		assert.equal(vapiLifecycle(s.ai.voice_models).find(row=>row.model===s.ai.voice_model)?.phase,'scheduled');
+	}
+	assert.deepEqual(payloads,selected.map(()=> 'gpt-4.1-mini'));
+	t.mock.timers.setTime(cutoff);
+	payloads.length=0;
+	for (const s of selected) {
+		const allowed=!s.ai.voice_models || s.ai.voice_models.includes('gpt-5.4-mini');
+		assert.equal(Boolean(await run(s)),allowed);
+		assert.equal(vapiLifecycle(s.ai.voice_models).find(row=>row.model===s.ai.voice_model)?.phase,allowed?'fallback':'blocked');
+	}
+	assert.deepEqual(payloads,['gpt-5.4-mini','gpt-5.4-mini','gpt-5.4-mini']);
+});
+
 test('Vapi resolves the scheduled replacement before one request; does not retry 429s', async t => {
 	t.mock.timers.enable({apis:['Date'],now:Date.parse('2027-01-14T00:00:00Z')});
 	const args={apiKey:key, model:'gpt-4o-mini', voice:'Kai', maxSeconds:60, instructions:'fixture', greeting:'hello'};
@@ -199,4 +233,17 @@ test('self-hosted maintenance warns once per phase without calling a model', asy
 	t.mock.timers.setTime(Date.parse('2027-01-14T00:00:00Z'));
 	assert.equal((await run()).voice_model_warning?.effective,'gpt-5.4-mini');
 	assert.equal((await run()).voice_model_warning,undefined);
+});
+
+test('failed housekeeping does not consume a self-hosted retirement warning', async t => {
+	t.mock.timers.enable({apis:['Date'],now:Date.parse('2027-01-13T00:00:00Z')});
+	const selected={...SITE,voice_provider:'vapi' as const,voice:true,ai:{...SITE.ai,voice_model:'gpt-4.1-mini',voice_name:'Clara'}};
+	const {db}=await testApp({sites:[selected]});
+	const failing = {run: async (sql:string,params?:Parameters<typeof db.run>[1])=>{
+		if(sql.includes('DELETE FROM doorman_wp_links')) throw Error('fixture cleanup failure');
+		return db.run(sql,params);
+	},all:db.all.bind(db)};
+	await assert.rejects(maintain(failing,[selected],new Set(),async()=>null),/fixture cleanup failure/);
+	const report=await maintain(db,[selected],new Set(),async()=>null);
+	assert.equal((report[selected.id] as {voice_model_warning?:{phase:string}}).voice_model_warning?.phase,'scheduled');
 });
