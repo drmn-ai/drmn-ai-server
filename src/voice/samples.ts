@@ -96,7 +96,9 @@ async function openaiSample(voice: string, key: string, connect: OpenAISampleSoc
 					finish(event.response.status === 'completed' && total > 0 && total % 2 === 0 ? 'sample' : 'unavailable');
 				} else if (event.type === 'error') {
 					const code = event.error?.code;
-					finish(code === 'rate_limit_exceeded' || code === 'insufficient_quota' ? 'quota'
+					// Keep the same owner messages as the old HTTP sample (401/403 denied, 429 quota).
+					finish(code === 'invalid_api_key' ? 'denied'
+						: code === 'rate_limit_exceeded' || code === 'insufficient_quota' ? 'quota'
 						: code === 'model_not_found' ? 'unsupported' : 'unavailable');
 				}
 			} catch { finish(); }

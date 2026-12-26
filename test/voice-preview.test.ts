@@ -105,3 +105,18 @@ test('upstream errors cannot pass the provider response to Admin',async()=>{
 	assert.equal(json.outcome,'denied');
 	assert.doesNotMatch(JSON.stringify(json),/sensitive/);
 });
+
+test('OpenAI Realtime sample errors keep the old owner outcomes',async()=>{
+	const {voiceSample}=await import('../src/voice/samples.ts');
+	for (const [code,outcome] of [['invalid_api_key','denied'],['rate_limit_exceeded','quota'],['insufficient_quota','quota'],['model_not_found','unsupported'],['server_error','unavailable']]) {
+		let closed=false;
+		const connect=()=>{
+			const socket=new EventTarget();
+			queueMicrotask(()=>socket.dispatchEvent(new MessageEvent('message',{data:JSON.stringify({type:'error',error:{code}})})));
+			return Object.assign(socket,{close(){closed=true;},send(){}}) as unknown as WebSocket;
+		};
+		const fail=async()=>{ throw Error('no HTTP for OpenAI samples'); };
+		assert.deepEqual(await voiceSample('openai','marin','test-openai',fail as typeof fetch,connect),{outcome},code);
+		assert.equal(closed,true);
+	}
+});
