@@ -1,20 +1,17 @@
 /** The same fixed, public sentence as the WordPress voice picker. No visitor content. */
 import type { VoiceProvider } from './deepgram.ts';
-import { GEMINI_API, OPENAI_API } from './realtime.ts';
+import { GEMINI_API, OPENAI_API, REALTIME_SAMPLE_RATE } from './realtime.ts';
 import { urls } from '../providers.ts';
 
 const prompt = 'Hi there! Thanks for stopping by. How can I help you today?';
 const maximum = 2_000_000;
 
-function request(provider: Exclude<VoiceProvider, 'vapi'>, voice: string, key: string, alternate: boolean) {
+function request(provider: Exclude<VoiceProvider, 'vapi' | 'openai'>, voice: string, key: string, alternate: boolean) {
 	const bearer = { Authorization: 'Bearer ' + key };
 	switch (provider) {
 		case 'xai':
 			return { url: urls.xai + '/tts', headers: bearer,
 				body: { text:prompt, voice_id:voice, language:'en', output_format:{ codec:'mp3' } } };
-		case 'openai':
-			return { url: OPENAI_API + '/audio/speech', headers: bearer,
-				body: { model:'gpt-4o-mini-tts', voice, input:prompt, response_format:'mp3' } };
 		case 'gemini':
 			return {
 				url: GEMINI_API + '/models/gemini-3.8-flash-tts:generateContent',
@@ -45,6 +42,72 @@ function wav(bytes: Buffer, rate: number) {
 	return Buffer.concat([header,bytes]);
 }
 
+// The Realtime recommendation is not compatible with the retired /audio/speech API.
+const openaiSampleModel = 'gpt-realtime-2.1-mini';
+const openaiSampleUrl = OPENAI_API.replace(/^https:/, 'wss:') + '/realtime?model=' + openaiSampleModel;
+export type OpenAISampleSocket = (url: string, headers: Record<string, string>) => WebSocket;
+// Node's WebSocketInit extends the DOM signature with headers. Never send the key to the browser.
+const openaiSocket: OpenAISampleSocket = (url, headers) =>
+	new (WebSocket as unknown as new (url: string, options: { headers: Record<string, string> }) => WebSocket)(url, { headers });
+
+async function openaiSample(voice: string, key: string, connect: OpenAISampleSocket) {
+	return new Promise<{ outcome: string; type?: string; audio?: string }>((resolve, reject) => {
+		const socket = connect(openaiSampleUrl, { Authorization: 'Bearer ' + key });
+		const chunks: Buffer[] = [];
+		let total = 0;
+		let finished = false;
+		let responseId = '';
+		const timeout = setTimeout(() => finish(), 20000);
+		function finish(outcome = 'unavailable') {
+			if (finished) return;
+			finished = true;
+			clearTimeout(timeout);
+			try { socket.close(); } catch { /* Already disconnected. */ }
+			if (outcome !== 'sample') { resolve({ outcome }); return; }
+			try {
+				const audio = wav(Buffer.concat(chunks, total), REALTIME_SAMPLE_RATE);
+				resolve({ outcome, type: 'audio/wav', audio: audio.toString('base64') });
+			} catch (error) { reject(error); }
+		}
+		socket.addEventListener('open', () => {
+			try {
+				socket.send(JSON.stringify({ type: 'response.create', response: {
+					conversation: 'none', output_modalities: ['audio'], max_output_tokens: 256,
+					instructions: 'Read the user message verbatim as a voice sample. Do not add or answer anything.',
+					input: [{ type: 'message', role: 'user', content: [{ type: 'input_text', text: prompt }] }],
+					audio: { output: { voice, format: { type: 'audio/pcm', rate: REALTIME_SAMPLE_RATE } } },
+				}}));
+			} catch { finish(); }
+		});
+		socket.addEventListener('message', ({ data }) => {
+			if (finished) return;
+			try {
+				if (typeof data !== 'string' || data.length > 2_800_000) { finish(); return; }
+				const event = JSON.parse(data);
+				if (event.type === 'response.created' && typeof event.response?.id === 'string' && !responseId) {
+					responseId = event.response.id;
+				} else if (event.type === 'response.output_audio.delta' && responseId && event.response_id === responseId) {
+					if (typeof event.delta !== 'string' || !/^[A-Za-z0-9+/]+={0,2}$/.test(event.delta)) { finish(); return; }
+					const bytes = Buffer.from(event.delta, 'base64');
+					total += bytes.length;
+					if (total > maximum - 44) { finish(); return; }
+					chunks.push(bytes);
+				} else if (event.type === 'response.done' && responseId && event.response?.id === responseId) {
+					finish(event.response.status === 'completed' && total > 0 && total % 2 === 0 ? 'sample' : 'unavailable');
+				} else if (event.type === 'error') {
+					const code = event.error?.code;
+					// Keep the same owner messages as the old HTTP sample (401/403 denied, 429 quota).
+					finish(code === 'invalid_api_key' ? 'denied'
+						: code === 'rate_limit_exceeded' || code === 'insufficient_quota' ? 'quota'
+						: code === 'model_not_found' ? 'unsupported' : 'unavailable');
+				}
+			} catch { finish(); }
+		});
+		socket.addEventListener('error', () => finish(), { once: true });
+		socket.addEventListener('close', () => finish(), { once: true });
+	});
+}
+
 async function read(response: Response) {
 	const reader = response.body?.getReader();
 	if (!reader) throw Error('Missing audio');
@@ -62,8 +125,9 @@ async function read(response: Response) {
 	}
 }
 
-export async function voiceSample(provider: Exclude<VoiceProvider, 'vapi'>, voice: string, key: string, send: typeof fetch = fetch) {
+export async function voiceSample(provider: Exclude<VoiceProvider, 'vapi'>, voice: string, key: string, send: typeof fetch = fetch, connect: OpenAISampleSocket = openaiSocket) {
 	try {
+		if (provider === 'openai') return await openaiSample(voice, key, connect);
 		const signal = AbortSignal.timeout(21000);
 		const post = (alternate:boolean) => {
 			const {url,headers,body} = request(provider,voice,key,alternate);
